@@ -27,9 +27,19 @@ pub struct Edit {
     pub text: String,
 }
 
+/// The variables of a new operation, for a client that keeps them in a file of its own: the name
+/// of the operation and their JSON
+#[derive(Serialize, Debug)]
+pub struct Variables {
+    pub operation: String,
+    pub text: String,
+}
+
 #[derive(Serialize, Debug)]
 pub struct Edits {
     pub edits: Vec<Edit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub variables: Option<Variables>,
 }
 
 /// The fields of a type that are values, with no argument to be given
@@ -94,7 +104,7 @@ fn fields_edit(schema: &Schema, text: &str, offset: usize, ty: &str) -> Result<E
         if fields.is_empty() {
             return Err(format!("The fields of {ty} are there already"));
         }
-        return Ok(Edits { edits: vec![lines_at(text, offset, &fields)] });
+        return Ok(Edits { edits: vec![lines_at(text, offset, &fields)], variables: None });
     }
     if cst::applies(schema, ty, &sel) {
         let (indent, _) = line_at(text, offset);
@@ -102,7 +112,7 @@ fn fields_edit(schema: &Schema, text: &str, offset: usize, ty: &str) -> Result<E
         let mut lines = vec![format!("... on {ty} {{")];
         lines.extend(fields.iter().map(|f| format!("{s}{f}")));
         lines.push("}".to_string());
-        return Ok(Edits { edits: vec![lines_at(text, offset, &lines)] });
+        return Ok(Edits { edits: vec![lines_at(text, offset, &lines)], variables: None });
     }
     Err(format!("{ty} is not selected there: the selection is of {sel}"))
 }
@@ -141,7 +151,7 @@ fn fragment_edit(schema: &Schema, text: &str, offset: usize, ty: &str) -> Result
             edits.push(lines_at(text, offset, &[format!("...{name}")]));
         }
     }
-    Ok(Edits { edits })
+    Ok(Edits { edits, variables: None })
 }
 
 fn query_edit(schema: &Schema, text: &str, ty: &str) -> Result<Edits, String> {
@@ -172,10 +182,16 @@ fn query_edit(schema: &Schema, text: &str, ty: &str) -> Result<Edits, String> {
         field.name,
         fields.join("\n    ")
     );
+    let mut variables = None;
     if !keys.is_empty() {
-        block.push_str(&format!("\n# @variables {{%\n# {{ {} }}\n# %}}", keys.join(", ")));
+        let json = format!("{{ {} }}", keys.join(", "));
+        if crate::newvar::VARIABLES_BLOCK.load(std::sync::atomic::Ordering::Relaxed) {
+            block.push_str(&format!("\n# @variables {{%\n# {json}\n# %}}"));
+        } else {
+            variables = Some(Variables { operation: op.clone(), text: json });
+        }
     }
-    Ok(Edits { edits: vec![at_end(text, &block)] })
+    Ok(Edits { edits: vec![at_end(text, &block)], variables })
 }
 
 /// The edits of a type put into a text, by mode

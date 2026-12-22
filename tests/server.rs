@@ -243,3 +243,25 @@ fn completion_over_lsp() {
     let capital = r.as_array().unwrap().iter().find(|i| i["label"] == "capital").unwrap();
     assert_eq!(capital["detail"], "String");
 }
+
+/// The client keeps the variables in a file of its own: no block of them in the file
+#[test]
+fn variables_kept_by_the_client() {
+    let dir = project("noblock", &[]);
+    let mut c = Client::start(&dir, json!({"schema": fixture("countries.json"), "variablesBlock": false}));
+    let uri = format!("file://{}/a.graphql", dir.display());
+    let text = "query Q {\n  country(code: ) { name }\n}\n";
+    c.open(&uri, text);
+    let character = "  country(code: ".encode_utf16().count();
+    let r = c.request("textDocument/completion",
+                      json!({"textDocument": {"uri": uri}, "position": {"line": 1, "character": character}}));
+    let code = r.as_array().unwrap().iter().find(|i| i["label"] == "$code").expect("a new variable");
+    let edits = code["additionalTextEdits"].as_array().unwrap();
+    // its definition alone
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(edits[0]["newText"], "($code: ID!)");
+    // a query of a type: its variables apart
+    let r = c.request("gqlls/typeEdit", json!({"text": "", "offset": 0, "type": "Country", "mode": "query"}));
+    assert!(!r["edits"][0]["text"].as_str().unwrap().contains("@variables"), "{r}");
+    assert_eq!(r["variables"], json!({"operation": "Country", "text": "{ \"code\": \"\" }"}));
+}

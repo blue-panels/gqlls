@@ -383,10 +383,9 @@ fn directives_at(schema: &Schema, text: &str, at: &SyntaxToken) -> Vec<Completio
             let value = if d.name == "include" { "true" } else { "false" };
             i.insert_text = Some(format!("{}(if: ${name})", d.name));
             i.detail = Some(format!("${name}: Boolean!"));
-            i.additional_text_edits = Some(vec![
-                crate::newvar::definition_edit(&index, op, &format!("${name}: Boolean!")),
-                crate::newvar::block_edit(text, &index, op, &name, value),
-            ]);
+            let mut edits = vec![crate::newvar::definition_edit(&index, op, &format!("${name}: Boolean!"))];
+            edits.extend(crate::newvar::block_edit(text, &index, op, &name, value));
+            i.additional_text_edits = Some(edits);
             continue;
         }
         let required: Vec<String> = d

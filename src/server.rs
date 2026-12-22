@@ -3,6 +3,8 @@
 //! initializationOptions, all optional:
 //!
 //!   { "schema": "/abs/introspection.json" }   the JSON of the introspection of the server
+//!   { "variablesBlock": false }   the variables are the client's, in a file of its own: no
+//!                                 block "# @variables" put into the file
 //!
 //! Notifications of gqlls, from the client:
 //!
@@ -287,6 +289,10 @@ pub fn serve() -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
     let mut ws = Workspace { root: root_of(&init), ..Workspace::default() };
     if let Some(opts) = init.get("initializationOptions") {
         ws.schema_path = opts.get("schema").and_then(schema_path);
+        // the client keeps the variables in a file of its own: no block of them in the file
+        if opts.get("variablesBlock").and_then(Value::as_bool) == Some(false) {
+            crate::newvar::VARIABLES_BLOCK.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
     }
     let mut server = Server { connection, ws };
     server.reload_schema();
