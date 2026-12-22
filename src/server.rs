@@ -31,6 +31,8 @@ fn capabilities() -> ServerCapabilities {
             trigger_characters: Some(["{", "(", ":", "$", "@", ".", " "].map(String::from).to_vec()),
             ..lsp_types::CompletionOptions::default()
         }),
+        hover_provider: Some(lsp_types::HoverProviderCapability::Simple(true)),
+        definition_provider: Some(lsp_types::OneOf::Left(true)),
         ..ServerCapabilities::default()
     }
 }
@@ -187,6 +189,25 @@ impl Server {
                                 .map(|(path, text, offset)| crate::complete::at(&self.ws, &path, &text, offset))
                                 .unwrap_or_default();
                             lsp_server::Response::new_ok(req.id, items)
+                        }
+                        "textDocument/hover" => {
+                            let hover = file_offset(&self.ws, &req.params).and_then(|(path, text, offset)| {
+                                crate::navigate::hover(&self.ws, &path, &text, offset)
+                            });
+                            let hover = hover.map(|(markdown, range)| lsp_types::Hover {
+                                contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
+                                    kind: lsp_types::MarkupKind::Markdown,
+                                    value: markdown,
+                                }),
+                                range: Some(range),
+                            });
+                            lsp_server::Response::new_ok(req.id, hover)
+                        }
+                        "textDocument/definition" => {
+                            let location = file_offset(&self.ws, &req.params).and_then(|(path, text, offset)| {
+                                crate::navigate::definition(&self.ws, &path, &text, offset)
+                            });
+                            lsp_server::Response::new_ok(req.id, location)
                         }
                         _ => lsp_server::Response::new_err(
                             req.id,

@@ -177,7 +177,7 @@ pub fn expected_type(schema: &Schema, node: &SyntaxNode) -> Option<ast::Type> {
         }
         K::DEFAULT_VALUE => written_type(&node.parent()?),
         // a value: the type its place wants; an item of a list, that of the items
-        K::OBJECT_VALUE | K::LIST_VALUE | K::VALUE => {
+        K::OBJECT_VALUE | K::LIST_VALUE | K::VALUE | K::ENUM_VALUE => {
             let parent = node.parent()?;
             let ty = expected_type(schema, &parent)?;
             if parent.kind() == K::LIST_VALUE { Some(ty.item_type().clone()) } else { Some(ty) }
