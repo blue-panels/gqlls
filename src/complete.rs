@@ -313,16 +313,32 @@ pub fn at(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Vec<Complet
         }
         K::AT => return directives(schema),
         K::DOLLAR => {
-            // the name of a new variable is the writer's
+            // in the definitions: those used and not defined
             if parent.as_ref().and_then(|p| p.parent()).is_some_and(|p| p.kind() == K::VARIABLE_DEFINITION) {
-                return vec![];
+                return cst::definition_of(&before.parent().unwrap())
+                    .map(|op| crate::newvar::definitions(schema, &op, true))
+                    .unwrap_or_default();
             }
-            return variables(&before.parent().unwrap_or(root.clone()), true);
+            let mut out = variables(&before.parent().unwrap_or(root.clone()), true);
+            // a value: a new variable for it too
+            if let Some(place) = parent.as_ref().and_then(|v| v.parent()) {
+                if matches!(place.kind(), K::ARGUMENT | K::OBJECT_FIELD) {
+                    if let Some(ty) = cst::expected_type(schema, &place) {
+                        out.extend(crate::newvar::new_variable(schema, text, &place, &ty, true));
+                    }
+                }
+            }
+            return out;
         }
         K::COLON => match parent.as_ref().map(|p| p.kind()) {
             Some(K::ARGUMENT) | Some(K::OBJECT_FIELD) => {
                 let p = parent.unwrap();
-                return values(schema, cst::expected_type(schema, &p).as_ref(), &p);
+                let ty = cst::expected_type(schema, &p);
+                let mut out = values(schema, ty.as_ref(), &p);
+                if let Some(ty) = ty {
+                    out.extend(crate::newvar::new_variable(schema, text, &p, &ty, false));
+                }
+                return out;
             }
             Some(K::VARIABLE_DEFINITION) => return input_types(schema),
             // an alias: the field it names
@@ -351,6 +367,10 @@ pub fn at(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Vec<Complet
         Some(c) if c.kind() == K::LIST_VALUE => {
             let ty = cst::expected_type(schema, &c).map(|t| t.item_type().clone());
             values(schema, ty.as_ref(), &c)
+        }
+        // in the parentheses of the definitions: those used and not defined
+        Some(c) if c.kind() == K::VARIABLE_DEFINITIONS => {
+            cst::definition_of(&c).map(|op| crate::newvar::definitions(schema, &op, false)).unwrap_or_default()
         }
         Some(_) => vec![],
         None => keywords(&["query", "mutation", "subscription", "fragment"]),
