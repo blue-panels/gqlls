@@ -168,22 +168,72 @@ fn input_fields(schema: &Schema, object: &SyntaxNode) -> Vec<CompletionItem> {
     let Some(input) = schema.get_input_object(ty.inner_named_type()) else { return vec![] };
     let done = given(object, K::OBJECT_FIELD);
     let mut out = Vec::new();
+    // this object itself one of conditions: what each does, the regular expressions, a range
+    let own = conditions_of(schema, &ty).is_some();
     for f in input.fields.values().filter(|f| !done.contains(f.name.as_str())) {
-        let i = item(&f.name, CompletionItemKind::PROPERTY, Some(f.ty.to_string()), f.description.as_deref());
+        let mut i = item(&f.name, CompletionItemKind::PROPERTY, Some(f.ty.to_string()), f.description.as_deref());
+        if own {
+            if let Some(what) = crate::conditions::describe(&f.name) {
+                i.detail = Some(format!("{what}  {}", f.ty));
+            }
+        }
         out.push(snippet(i, format!("{}: {}", f.name, value_slot(schema, &f.ty))));
+        if own && f.name == "regex" {
+            out.extend(crate::conditions::regex_snippets("", "", ""));
+        }
         // a field of conditions: each condition ready, continent: { eq: "" }
         if let Some(conds) = conditions_of(schema, &f.ty) {
             for c in conds.fields.values() {
                 let label = format!("{}: {{ {} }}", f.name, c.name);
-                let i = item(&label, CompletionItemKind::PROPERTY, Some(c.ty.to_string()), c.description.as_deref());
+                let detail = match crate::conditions::describe(&c.name) {
+                    Some(what) => format!("{what}  {}", c.ty),
+                    None => c.ty.to_string(),
+                };
+                let i = item(&label, CompletionItemKind::PROPERTY, Some(detail), c.description.as_deref());
                 let mut i = snippet(i, format!("{}: {{ {}: {} }}", f.name, c.name, value_slot(schema, &c.ty)));
                 i.filter_text = Some(f.name.to_string());
                 i.sort_text = Some(format!("{}~{}", f.name, c.name));
                 out.push(i);
+                if c.name == "regex" {
+                    out.extend(crate::conditions::regex_snippets(&format!("{}: {{ ", f.name), " }", &f.name));
+                }
+            }
+            if let Some(range) = between(schema, conds, &format!("{}: {{ ", f.name), " }") {
+                let mut range = range;
+                range.filter_text = Some(f.name.to_string());
+                range.sort_text = Some(format!("{}~~between", f.name));
+                out.push(range);
             }
         }
     }
+    if own {
+        if let Some(conds) = schema.get_input_object(ty.inner_named_type()) {
+            out.extend(between(schema, conds, "", ""));
+        }
+    }
     out
+}
+
+/// The range of conditions that have a lower and an upper bound, gte and lt: both to be given
+fn between(
+    schema: &Schema,
+    conds: &apollo_compiler::schema::InputObjectType,
+    prefix: &str,
+    suffix: &str,
+) -> Option<CompletionItem> {
+    let low = ["gte", "gt"].into_iter().find(|n| conds.fields.contains_key(*n))?;
+    let high = ["lt", "lte"].into_iter().find(|n| conds.fields.contains_key(*n))?;
+    let slot = |n: &str, k: u32| value_slot(schema, &conds.fields[n].ty).replace("$0", &format!("${k}"));
+    let label = if prefix.is_empty() { "between".to_string() } else { format!("{prefix}between{suffix}") };
+    Some(CompletionItem {
+        label,
+        kind: Some(CompletionItemKind::SNIPPET),
+        detail: Some(format!("{low} ... {high}")),
+        insert_text: Some(format!("{prefix}{low}: {}, {high}: {}{suffix}", slot(low, 1), slot(high, 2))),
+        insert_text_format: Some(lsp_types::InsertTextFormat::SNIPPET),
+        filter_text: Some("between".to_string()),
+        ..CompletionItem::default()
+    })
 }
 
 /// The variables of the operation a node is in: name and type
@@ -383,6 +433,15 @@ pub fn at(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Vec<Complet
     // in the block of variables of an operation, as bluerig keeps it: its JSON
     if let Some(block) = crate::operation::variables_block(text, offset) {
         return crate::operation::variables(ws, text, block.operation, &block.json, block.json_offset);
+    }
+    // a wildcard pattern in the string of a regex: the regular expression of it
+    if let Some(left) = cst::token_left(&root, offset) {
+        let start = usize::from(left.text_range().start());
+        if left.kind() == K::STRING && start < offset && ws.schema.is_some() {
+            if let Some(i) = crate::conditions::glob_at(text, &left, offset) {
+                return vec![i];
+            }
+        }
     }
     // in a string or a comment: nothing
     if let Some(left) = cst::token_left(&root, offset) {
