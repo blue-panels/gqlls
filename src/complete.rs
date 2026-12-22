@@ -316,7 +316,11 @@ pub fn at(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Vec<Complet
             // in the definitions: those used and not defined
             if parent.as_ref().and_then(|p| p.parent()).is_some_and(|p| p.kind() == K::VARIABLE_DEFINITION) {
                 return cst::definition_of(&before.parent().unwrap())
-                    .map(|op| crate::newvar::definitions(schema, &op, true))
+                    .map(|op| {
+                        let mut out = crate::newvar::definitions(schema, &op, true);
+                        out.extend(crate::newvar::for_arguments(schema, text, &op, true));
+                        out
+                    })
                     .unwrap_or_default();
             }
             let mut out = variables(&before.parent().unwrap_or(root.clone()), true);
@@ -370,7 +374,13 @@ pub fn at(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Vec<Complet
         }
         // in the parentheses of the definitions: those used and not defined
         Some(c) if c.kind() == K::VARIABLE_DEFINITIONS => {
-            cst::definition_of(&c).map(|op| crate::newvar::definitions(schema, &op, false)).unwrap_or_default()
+            cst::definition_of(&c)
+                .map(|op| {
+                    let mut out = crate::newvar::definitions(schema, &op, false);
+                    out.extend(crate::newvar::for_arguments(schema, text, &op, false));
+                    out
+                })
+                .unwrap_or_default()
         }
         Some(_) => vec![],
         None => keywords(&["query", "mutation", "subscription", "fragment"]),

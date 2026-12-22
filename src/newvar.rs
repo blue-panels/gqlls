@@ -213,3 +213,137 @@ pub fn new_variable(
         ..CompletionItem::default()
     })
 }
+
+// ------------------------------------------------------------------------------------------------
+// Variables for the arguments of the operation, by the name typed in its definitions
+
+/// The name of a variable for an argument of a field: languages and filter, languagesFilter
+fn joined(field: &str, arg: &str) -> String {
+    let mut c = arg.chars();
+    match c.next() {
+        Some(first) => format!("{field}{}{}", first.to_uppercase(), c.as_str()),
+        None => field.to_string(),
+    }
+}
+
+/// The edit that gives a field an argument of a variable, in its parentheses or in new ones
+fn argument_edit(index: &LineIndex, field: &SyntaxNode, arg: &str, var: &str) -> TextEdit {
+    if let Some(args) = field.children().find(|c| c.kind() == K::ARGUMENTS) {
+        let close = args.children_with_tokens().filter_map(|e| e.into_token()).find(|t| t.kind() == K::R_PAREN);
+        let has = args.children().any(|c| c.kind() == K::ARGUMENT);
+        let at = close.map(|c| usize::from(c.text_range().start())).unwrap_or(usize::from(args.text_range().end()));
+        return edit_at(index, at, if has { format!(", {arg}: ${var}") } else { format!("{arg}: ${var}") });
+    }
+    let name = field.children().find(|c| c.kind() == K::NAME);
+    let at = name.map(|n| usize::from(n.text_range().end())).unwrap_or(usize::from(field.text_range().end()));
+    edit_at(index, at, format!("({arg}: ${var})"))
+}
+
+/// The edit that puts a new field at the end of the selection of the operation
+fn root_field_edit(text: &str, index: &LineIndex, schema: &Schema, op: &SyntaxNode, f: &ast::FieldDefinition, arg: &str, var: &str) -> Option<TextEdit> {
+    let set = op.children().find(|c| c.kind() == K::SELECTION_SET)?;
+    let close = set.children_with_tokens().filter_map(|e| e.into_token()).find(|t| t.kind() == K::R_CURLY)?;
+    // the indent of the selections: that of the first, else two blanks
+    let first = set.children().find(|c| matches!(c.kind(), K::FIELD | K::FRAGMENT_SPREAD | K::INLINE_FRAGMENT));
+    let indent = first
+        .map(|n| {
+            let start = usize::from(n.text_range().start());
+            let bol = text[..start].rfind('\n').map(|i| i + 1).unwrap_or(0);
+            text[bol..start].to_string()
+        })
+        .filter(|i| i.chars().all(|c| c == ' ' || c == '\t'))
+        .unwrap_or_else(|| "  ".to_string());
+    let of_fields = matches!(
+        schema.types.get(f.ty.inner_named_type().as_str()),
+        Some(ExtendedType::Object(_) | ExtendedType::Interface(_) | ExtendedType::Union(_))
+    );
+    let body = if of_fields { format!(" {{\n{indent}{indent}\n{indent}}}") } else { String::new() };
+    // after the last selection, before the closing brace and the blanks before it
+    let at = usize::from(close.text_range().start());
+    let before = text[..at].trim_end_matches(|c: char| c == ' ' || c == '\t');
+    let field = format!("{indent}{}({arg}: ${var}){body}\n", f.name);
+    if before.ends_with('\n') {
+        Some(edit_at(index, before.len(), field))
+    } else {
+        Some(edit_at(index, before.len(), format!("\n{field}")))
+    }
+}
+
+/// The variables for the arguments not given of the fields of an operation, then for those of
+/// the root fields it does not select, by the name typed in its definitions; `dollar`: the $ is
+/// typed already
+pub fn for_arguments(schema: &Schema, text: &str, op: &SyntaxNode, dollar: bool) -> Vec<CompletionItem> {
+    let index = LineIndex::new(text);
+    let mut taken: HashSet<String> = defined(op).into_iter().chain(undefined(schema, op).into_keys()).collect();
+    let mut out = Vec::new();
+    let mut item = |name: String, ty: &ast::Type, detail: String, sort: &str, edits: Vec<TextEdit>| {
+        let def = format!("${name}: {ty}");
+        out.push(CompletionItem {
+            label: def.clone(),
+            kind: Some(CompletionItemKind::VARIABLE),
+            detail: Some(detail),
+            filter_text: Some(name.clone()),
+            insert_text: Some(if dollar { format!("{name}: {ty}") } else { def }),
+            additional_text_edits: Some(edits),
+            sort_text: Some(format!("{sort}{name}")),
+            ..CompletionItem::default()
+        });
+    };
+    let unique = |base: String, taken: &mut HashSet<String>| {
+        let mut name = base.clone();
+        let mut n = 2;
+        while taken.contains(&name) {
+            name = format!("{base}{n}");
+            n += 1;
+        }
+        taken.insert(name.clone());
+        name
+    };
+    // the fields of the operation and their arguments not given
+    for field in op.descendants().filter(|n| n.kind() == K::FIELD) {
+        let Some(def) = cst::field_definition(schema, &field) else { continue };
+        let given: HashSet<String> = field
+            .children()
+            .filter(|c| c.kind() == K::ARGUMENTS)
+            .flat_map(|a| a.children().filter(|c| c.kind() == K::ARGUMENT).collect::<Vec<_>>())
+            .filter_map(|a| cst::name_of(&a))
+            .collect();
+        for a in def.arguments.iter().filter(|a| !given.contains(a.name.as_str())) {
+            let name = unique(joined(&def.name, &a.name), &mut taken);
+            let edits = vec![
+                argument_edit(&index, &field, &a.name, &name),
+                block_edit(text, &index, op, &name, &blank(schema, &a.ty)),
+            ];
+            item(name, &a.ty, format!("{}({}:)", def.name, a.name), "a", edits);
+        }
+    }
+    // the root fields not selected
+    let set = op.children().find(|c| c.kind() == K::SELECTION_SET);
+    let selected: HashSet<String> = set
+        .iter()
+        .flat_map(|s| s.children().filter(|c| c.kind() == K::FIELD).collect::<Vec<_>>())
+        .filter_map(|f| cst::name_of(&f))
+        .collect();
+    let op_type = match op.children().find(|c| c.kind() == K::OPERATION_TYPE).map(|t| t.text().to_string()).as_deref() {
+        Some("mutation") => ast::OperationType::Mutation,
+        Some("subscription") => ast::OperationType::Subscription,
+        _ => ast::OperationType::Query,
+    };
+    let root = schema.root_operation(op_type).and_then(|r| schema.types.get(r.as_str()));
+    let fields = match root {
+        Some(ExtendedType::Object(o)) => Some(&o.fields),
+        _ => None,
+    };
+    for f in fields.into_iter().flat_map(|f| f.values()) {
+        if selected.contains(f.name.as_str()) {
+            continue;
+        }
+        for a in &f.arguments {
+            let name = unique(joined(&f.name, &a.name), &mut taken);
+            let Some(field_edit) = root_field_edit(text, &index, schema, op, f, &a.name, &name) else { continue };
+            let edits = vec![field_edit, block_edit(text, &index, op, &name, &blank(schema, &a.ty))];
+            item(name, &a.ty, format!("new field {}({}:)", f.name, a.name), "b", edits);
+        }
+    }
+    out
+}

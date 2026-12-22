@@ -85,3 +85,26 @@ fn a_new_variable_where_a_value_goes() {
     let (_, _, items) = items("fragment F on Query { country(code: |) { name } }");
     assert!(!items.iter().any(|i| i.label.starts_with('$')));
 }
+
+const FILE: &str = "# @endpoint https://countries.trevorblades.com/graphql\n\nquery Country($code: ID!, $cont|) {\n  country(code: $code) {\n    capital\n    continent {\n      code\n    }\n  }\n}\n\n# @variables {%\n# { \"code\": \"CZ\" }\n# %}\n";
+
+/// The name typed in the definitions: the arguments of the operation, and of the root fields
+#[test]
+fn variables_for_arguments() {
+    let (_, _, items) = items(FILE);
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    // root fields not selected: continent(code), continents(filter), ...; country is there with its code
+    assert!(labels.contains(&"$continentCode: ID!"), "{labels:?}");
+    assert!(labels.contains(&"$continentsFilter: ContinentFilterInput"), "{labels:?}");
+    assert!(!labels.iter().any(|l| l.starts_with("$countryCode")), "{labels:?}");
+    // a new root field with the argument, the variable defined, its key in the block
+    let out = chosen(FILE, "$continentCode: ID!");
+    assert_eq!(
+        out,
+        "# @endpoint https://countries.trevorblades.com/graphql\n\nquery Country($code: ID!, $continentCode: ID!) {\n  country(code: $code) {\n    capital\n    continent {\n      code\n    }\n  }\n  continent(code: $continentCode) {\n    \n  }\n}\n\n# @variables {%\n# { \"code\": \"CZ\", \"continentCode\": \"\" }\n# %}\n"
+    );
+    // a field of the operation with an argument not given: it gets it
+    let text = "query Q($|) {\n  languages { name }\n}\n";
+    let out = chosen(text, "$languagesFilter: LanguageFilterInput");
+    assert_eq!(out, "query Q($languagesFilter: LanguageFilterInput) {\n  languages(filter: $languagesFilter) { name }\n}\n# @variables {%\n# { \"languagesFilter\": {} }\n# %}\n");
+}

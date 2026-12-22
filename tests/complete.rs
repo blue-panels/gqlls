@@ -117,8 +117,9 @@ fn variables_directives_keywords() {
     has_not(&l, &["Country"]);
     // after $ the names, no $ again
     has(&labels(&ws, "query Q($code: ID!) { country(code: $| }"), &["code"]);
-    // the name of a new variable is the writer's
-    assert!(labels(&ws, "query Q($| ) { x }").is_empty());
+    // the name of a new variable: those for the arguments of the root fields, no other
+    let l = labels(&ws, "query Q($| ) { x }");
+    assert!(!l.is_empty() && l.iter().all(|n| n.starts_with('$') && n.contains(": ")), "{l:?}");
     has(&labels(&ws, "{ country(code: \"CZ\") @| }"), &["include", "skip"]);
     // out of any definition
     has(&labels(&ws, "|"), &["query", "mutation", "subscription", "fragment"]);
