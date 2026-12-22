@@ -226,3 +226,20 @@ fn a_schema_that_does_not_read_keeps_the_one_before() {
         c.seen
     );
 }
+
+#[test]
+fn completion_over_lsp() {
+    let dir = project("completion", &[]);
+    let mut c = Client::start(&dir, json!({"schema": fixture("countries.json")}));
+    let uri = format!("file://{}/a.graphql", dir.display());
+    // the emoji before the cursor counts two units of UTF-16
+    let text = "{ country(code: \"\u{1F600}\") { ca } }\n";
+    c.open(&uri, text);
+    let character = "{ country(code: \"\u{1F600}\") { ca".encode_utf16().count();
+    let r = c.request("textDocument/completion",
+                      json!({"textDocument": {"uri": uri}, "position": {"line": 0, "character": character}}));
+    let labels: Vec<&str> = r.as_array().unwrap().iter().map(|i| i["label"].as_str().unwrap()).collect();
+    assert!(labels.contains(&"capital"), "{labels:?}");
+    let capital = r.as_array().unwrap().iter().find(|i| i["label"] == "capital").unwrap();
+    assert_eq!(capital["detail"], "String");
+}

@@ -26,8 +26,22 @@ pub const RELOAD_SCHEMA: &str = "gqlls/reloadSchema";
 fn capabilities() -> ServerCapabilities {
     ServerCapabilities {
         text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
+        completion_provider: Some(lsp_types::CompletionOptions {
+            // a selection, arguments, a value, a variable, a directive, a spread, the next word
+            trigger_characters: Some(["{", "(", ":", "$", "@", ".", " "].map(String::from).to_vec()),
+            ..lsp_types::CompletionOptions::default()
+        }),
         ..ServerCapabilities::default()
     }
+}
+
+/// The file and the byte offset of the textDocument and position of the params of a request
+fn file_offset(ws: &Workspace, params: &Value) -> Option<(PathBuf, String, usize)> {
+    let path = params.get("textDocument")?.get("uri")?.as_str().and_then(uri_path)?;
+    let position: lsp_types::Position = serde_json::from_value(params.get("position")?.clone()).ok()?;
+    let text = ws.text_of(&path)?;
+    let offset = crate::text::LineIndex::new(&text).offset(position);
+    Some((path, text, offset))
 }
 
 /// The path of the schema of a value: a string, or { "path": ... }
@@ -167,11 +181,19 @@ impl Server {
                     if self.connection.handle_shutdown(&req)? {
                         return Ok(());
                     }
-                    let response = lsp_server::Response::new_err(
-                        req.id,
-                        lsp_server::ErrorCode::MethodNotFound as i32,
-                        format!("gqlls has no {}", req.method),
-                    );
+                    let response = match req.method.as_str() {
+                        "textDocument/completion" => {
+                            let items = file_offset(&self.ws, &req.params)
+                                .map(|(path, text, offset)| crate::complete::at(&self.ws, &path, &text, offset))
+                                .unwrap_or_default();
+                            lsp_server::Response::new_ok(req.id, items)
+                        }
+                        _ => lsp_server::Response::new_err(
+                            req.id,
+                            lsp_server::ErrorCode::MethodNotFound as i32,
+                            format!("gqlls has no {}", req.method),
+                        ),
+                    };
                     self.connection.sender.send(Message::Response(response))?;
                 }
                 Message::Notification(n) => self.on_notification(n),

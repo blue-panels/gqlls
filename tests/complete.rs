@@ -1,0 +1,129 @@
+//! What completion offers at each kind of place, on the schemas of countries.trevorblades.com and
+//! of roots.sdl.  The cursor of a text is "|".
+
+use gqlls::complete;
+use gqlls::introspection;
+use gqlls::workspace::Workspace;
+use std::path::{Path, PathBuf};
+
+fn workspace(schema: &str, root: Option<PathBuf>) -> Workspace {
+    let path = format!("{}/tests/fixtures/{schema}.json", env!("CARGO_MANIFEST_DIR"));
+    let json = std::fs::read_to_string(&path).unwrap();
+    Workspace { schema: Some(introspection::read(&json, &path).unwrap()), root, ..Workspace::default() }
+}
+
+/// The labels offered at the "|" of text
+fn labels(ws: &Workspace, text: &str) -> Vec<String> {
+    let offset = text.find('|').expect("a cursor |");
+    let text = text.replacen('|', "", 1);
+    complete::at(ws, Path::new("/nowhere/q.graphql"), &text, offset).into_iter().map(|i| i.label).collect()
+}
+
+fn has(labels: &[String], want: &[&str]) {
+    for w in want {
+        assert!(labels.iter().any(|l| l == w), "no {w} in {labels:?}");
+    }
+}
+
+fn has_not(labels: &[String], not: &[&str]) {
+    for w in not {
+        assert!(!labels.iter().any(|l| l == w), "{w} in {labels:?}");
+    }
+}
+
+#[test]
+fn fields_of_the_type_of_the_selection() {
+    let ws = workspace("countries", None);
+    // a name being typed, and the space after a field
+    let l = labels(&ws, "query { country(code: \"CZ\") { cu| }");
+    has(&l, &["capital", "currency", "continent", "__typename"]);
+    has_not(&l, &["countries", "Country"]);
+    let l = labels(&ws, "query { country(code: \"CZ\") { name | }");
+    has(&l, &["capital"]);
+    // the root of queries, and back in it after a closed selection
+    has(&labels(&ws, "{ | }"), &["country", "countries", "continents"]);
+    let l = labels(&ws, "{ country(code: \"CZ\") { name } | }");
+    has(&l, &["countries"]);
+    has_not(&l, &["capital"]);
+    // through a field of a field
+    has(&labels(&ws, "{ country(code: \"CZ\") { continent { | } } }"), &["countries", "code", "name"]);
+    // an alias names the field it is of
+    has(&labels(&ws, "{ c: country(code: \"CZ\") { cap| } }"), &["capital"]);
+}
+
+#[test]
+fn arguments_and_their_values() {
+    let ws = workspace("countries", None);
+    has(&labels(&ws, "{ country(co| }"), &["code"]);
+    has(&labels(&ws, "{ countries(| }"), &["filter"]);
+    // one given: not again
+    has_not(&labels(&ws, "{ country(code: \"CZ\", | }"), &["code"]);
+    // after ":" the variables of the operation
+    has(&labels(&ws, "query Q($c: ID!) { country(code: | }"), &["$c"]);
+    // the fields of an input object, those given not again
+    let l = labels(&ws, "{ countries(filter: {| }");
+    has(&l, &["code", "continent", "currency", "name"]);
+    let l = labels(&ws, "{ countries(filter: {code: {eq: \"CZ\"}, | }");
+    has(&l, &["continent"]);
+    has_not(&l, &["code"]);
+    // in an object in the object
+    has(&labels(&ws, "{ countries(filter: {code: {| }"), &["eq", "in", "ne", "regex"]);
+}
+
+#[test]
+fn enums_booleans_null_and_lists() {
+    let ws = workspace("roots", None);
+    let l = labels(&ws, "{ orders(status: | }");
+    has(&l, &["PAID", "NEW", "null"]);
+    let l = labels(&ws, "{ orders(status: P| }");
+    has(&l, &["PAID"]);
+    // a required one: no null
+    has_not(&labels(&ws, "{ order(id: | }"), &["null"]);
+}
+
+#[test]
+fn spreads_types_and_fragments() {
+    let dir = std::env::temp_dir().join(format!("gqlls-complete-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f.gql"), "fragment Beside on Country { name }\nfragment Other on Continent { name }\n")
+        .unwrap();
+    let ws = workspace("countries", Some(dir.clone()));
+    let l = labels(&ws, "fragment Here on Country { code }\n{ country(code: \"CZ\") { ...| } }");
+    has(&l, &["Here", "Beside", "on"]);
+    // a fragment on another type cannot be spread there
+    has_not(&l, &["Other"]);
+    // the types a fragment may be on
+    let l = labels(&ws, "fragment F on |");
+    has(&l, &["Country", "Continent", "Query"]);
+    has_not(&l, &["String", "CountryFilterInput"]);
+    let _ = std::fs::remove_dir_all(dir);
+
+    // in a union, the types that may be in it
+    let ws = workspace("roots", None);
+    let l = labels(&ws, "fragment X on Thing { ... on | }");
+    has(&l, &["Order", "Customer", "Node"]);
+    has_not(&l, &["Change"]);
+    // a union has no fields but __typename
+    let l = labels(&ws, "fragment X on Thing { | }");
+    assert_eq!(l, vec!["__typename"]);
+}
+
+#[test]
+fn variables_directives_keywords() {
+    let ws = workspace("countries", None);
+    // the type of a variable: input types alone
+    let l = labels(&ws, "query Q($c: | ) { x }");
+    has(&l, &["ID", "String", "StringQueryOperatorInput"]);
+    has_not(&l, &["Country"]);
+    // after $ the names, no $ again
+    has(&labels(&ws, "query Q($code: ID!) { country(code: $| }"), &["code"]);
+    // the name of a new variable is the writer's
+    assert!(labels(&ws, "query Q($| ) { x }").is_empty());
+    has(&labels(&ws, "{ country(code: \"CZ\") @| }"), &["include", "skip"]);
+    // out of any definition
+    has(&labels(&ws, "|"), &["query", "mutation", "subscription", "fragment"]);
+    has(&labels(&ws, "query A { country(code: \"CZ\") { name } }\n|"), &["query", "fragment"]);
+    // in a string or a comment: nothing
+    assert!(labels(&ws, "{ country(code: \"C|Z\") { name } }").is_empty());
+    assert!(labels(&ws, "# a com|ment\n{ x }").is_empty());
+}
