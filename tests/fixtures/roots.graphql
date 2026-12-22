@@ -1,0 +1,60 @@
+schema {
+  query: Root
+  mutation: Change
+}
+
+"""Marks a field kept in a cache"""
+directive @cached(
+  """Seconds"""
+  ttl: Int = 60
+) repeatable on FIELD_DEFINITION | OBJECT
+
+"""The roots of reading"""
+type Root {
+  orders(first: Int, status: OrderStatus = PAID): [Order!]!
+  order(id: ID!): Order
+  node(id: ID!): Node
+}
+
+type Change {
+  cancel(id: ID!): Order
+}
+
+interface Node {
+  id: ID!
+}
+
+"""An order"""
+type Order implements Node {
+  id: ID!
+
+  """The buyer of the order"""
+  customer: Customer!
+  legacyId: Int @deprecated(reason: "use id")
+  status: OrderStatus
+}
+
+type Customer implements Node {
+  id: ID!
+  name: String
+}
+
+union Thing = Order | Customer
+
+enum OrderStatus {
+  PAID
+  NEW @deprecated
+}
+
+input OrderFilter {
+  limit: Int = 10
+  status: OrderStatus
+}
+
+"""A date, as RFC 3339 has it"""
+scalar Date @specifiedBy(url: "https://tools.ietf.org/html/rfc3339")
+
+input Pick @oneOf {
+  id: ID
+  name: String
+}
