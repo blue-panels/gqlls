@@ -153,3 +153,28 @@ fn the_block_of_variables() {
     assert_eq!(labels(&ws, &format!("{f}# {{ \"code\": | }}\n# %}}\n")), vec!["\"\""]);
     assert_eq!(labels(&ws, &format!("{f}# {{ |\n# %}}\n")), vec!["code"]);
 }
+
+/// A field of fields comes with its braces, the cursor in them; a required argument first
+#[test]
+fn snippets_of_fields() {
+    let ws = workspace("countries", None);
+    let insert = |text: &str, label: &str| -> Option<String> {
+        let offset = text.find('|').unwrap();
+        let text = text.replacen('|', "", 1);
+        complete::at(&ws, Path::new("/nowhere/q.graphql"), &text, offset)
+            .into_iter()
+            .find(|i| i.label == label)
+            .and_then(|i| i.insert_text)
+    };
+    let q = "query { country(code: \"CZ\") { cont| } }";
+    assert_eq!(insert(q, "continent").as_deref(), Some("continent { $0 }"));
+    // a scalar: the name alone
+    assert_eq!(insert(q, "capital"), None);
+    // a required argument, then the braces
+    assert_eq!(insert("{ coun| }", "country").as_deref(), Some("country(code: $1) { $0 }"));
+    // an optional argument only: the braces alone
+    assert_eq!(insert("{ coun| }", "countries").as_deref(), Some("countries { $0 }"));
+    // a bracket there already: the name alone
+    assert_eq!(insert("query { country(code: \"CZ\") { cont| { name } } }", "continent"), None);
+    assert_eq!(insert("{ coun|(code: \"CZ\") { name } }", "country"), None);
+}

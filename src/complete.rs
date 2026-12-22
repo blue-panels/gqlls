@@ -54,7 +54,39 @@ fn keywords(words: &[&str]) -> Vec<CompletionItem> {
     words.iter().map(|w| item(w, CompletionItemKind::KEYWORD, None, None)).collect()
 }
 
-fn fields(schema: &Schema, ty: &str) -> Vec<CompletionItem> {
+/// The snippet of a field: its required arguments to be given, the cursor in the first, and
+/// braces for a type of fields, the cursor in them when there is no argument; None for the name
+/// alone, as when a bracket follows already
+fn field_snippet(schema: &Schema, f: &ast::FieldDefinition, bracket_after: bool) -> Option<String> {
+    if bracket_after {
+        return None;
+    }
+    let required: Vec<&str> = f
+        .arguments
+        .iter()
+        .filter(|a| a.ty.is_non_null() && a.default_value.is_none())
+        .map(|a| a.name.as_str())
+        .collect();
+    let of_fields = matches!(
+        schema.types.get(f.ty.inner_named_type().as_str()),
+        Some(ExtendedType::Object(_) | ExtendedType::Interface(_) | ExtendedType::Union(_))
+    );
+    if required.is_empty() && !of_fields {
+        return None;
+    }
+    let mut out = f.name.to_string();
+    if !required.is_empty() {
+        let args: Vec<String> =
+            required.iter().enumerate().map(|(i, a)| format!("{a}: ${}", i + 1)).collect();
+        out.push_str(&format!("({})", args.join(", ")));
+    }
+    if of_fields {
+        out.push_str(" { $0 }");
+    }
+    Some(out)
+}
+
+fn fields(schema: &Schema, ty: &str, bracket_after: bool) -> Vec<CompletionItem> {
     let mut out = Vec::new();
     let defs = match schema.types.get(ty) {
         Some(ExtendedType::Object(o)) => Some(&o.fields),
@@ -62,7 +94,11 @@ fn fields(schema: &Schema, ty: &str) -> Vec<CompletionItem> {
         _ => None,
     };
     for f in defs.into_iter().flat_map(|d| d.values()) {
-        let i = item(&f.name, CompletionItemKind::FIELD, Some(f.ty.to_string()), f.description.as_deref());
+        let mut i = item(&f.name, CompletionItemKind::FIELD, Some(f.ty.to_string()), f.description.as_deref());
+        if let Some(snippet) = field_snippet(schema, f, bracket_after) {
+            i.insert_text = Some(snippet);
+            i.insert_text_format = Some(lsp_types::InsertTextFormat::SNIPPET);
+        }
         out.push(deprecated(i, &f.directives));
     }
     out.push(item("__typename", CompletionItemKind::FIELD, Some("String!".to_string()), None));
@@ -299,7 +335,11 @@ pub fn at(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Vec<Complet
     }
     match cst::container(&before, offset) {
         Some(c) if c.kind() == K::SELECTION_SET => {
-            cst::selection_type(schema, &c).map(|t| fields(schema, &t)).unwrap_or_default()
+            // a { or ( right after the name being typed: the name alone
+            let end = place.typed.as_ref().map(|(start, t)| start + t.len()).unwrap_or(offset);
+            let rest = text[end.min(text.len())..].trim_start_matches([' ', '\t']);
+            let bracket_after = rest.starts_with('{') || rest.starts_with('(');
+            cst::selection_type(schema, &c).map(|t| fields(schema, &t, bracket_after)).unwrap_or_default()
         }
         Some(c) if c.kind() == K::ARGUMENTS => arguments(schema, &c),
         Some(c) if c.kind() == K::OBJECT_VALUE => input_fields(schema, &c),
