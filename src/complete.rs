@@ -112,6 +112,26 @@ fn given(container: &SyntaxNode, entry: apollo_parser::SyntaxKind) -> HashSet<St
     container.children().filter(|c| c.kind() == entry).filter_map(|c| cst::name_of(&c)).collect()
 }
 
+/// The place of a value of a type in a snippet, the cursor in it: in quotes for a text, in
+/// brackets for a list, in braces for an input object
+fn value_slot(schema: &Schema, ty: &ast::Type) -> String {
+    if ty.is_list() {
+        return format!("[{}]", value_slot(schema, ty.item_type()));
+    }
+    let named = ty.inner_named_type();
+    match schema.types.get(named.as_str()) {
+        Some(ExtendedType::InputObject(_)) => "{ $0 }".to_string(),
+        Some(ExtendedType::Scalar(s)) if !matches!(s.name.as_str(), "Int" | "Float" | "Boolean") => "\"$0\"".to_string(),
+        _ => "$0".to_string(),
+    }
+}
+
+fn snippet(mut i: CompletionItem, text: String) -> CompletionItem {
+    i.insert_text = Some(text);
+    i.insert_text_format = Some(lsp_types::InsertTextFormat::SNIPPET);
+    i
+}
+
 fn arguments(schema: &Schema, args: &SyntaxNode) -> Vec<CompletionItem> {
     let done = given(args, K::ARGUMENT);
     cst::argument_definitions(schema, args)
@@ -120,21 +140,50 @@ fn arguments(schema: &Schema, args: &SyntaxNode) -> Vec<CompletionItem> {
         .filter(|a| !done.contains(a.name.as_str()))
         .map(|a| {
             let i = item(&a.name, CompletionItemKind::PROPERTY, Some(a.ty.to_string()), a.description.as_deref());
+            // with its colon, and its braces for an input object: the value comes next
+            let i = match schema.types.get(a.ty.inner_named_type().as_str()) {
+                Some(ExtendedType::InputObject(_)) if !a.ty.is_list() => snippet(i, format!("{}: {{ $0 }}", a.name)),
+                _ => snippet(i, format!("{}: $0", a.name)),
+            };
             deprecated(i, &a.directives)
         })
         .collect()
+}
+
+/// Whether an input type is one of conditions: a few fields of values, eq, ne, in, regex
+fn conditions_of<'s>(schema: &'s Schema, ty: &ast::Type) -> Option<&'s apollo_compiler::Node<apollo_compiler::schema::InputObjectType>> {
+    if ty.is_list() {
+        return None;
+    }
+    let input = schema.get_input_object(ty.inner_named_type())?;
+    let plain = input.fields.len() <= 12
+        && input.fields.values().all(|f| {
+            !matches!(schema.types.get(f.ty.inner_named_type().as_str()), Some(ExtendedType::InputObject(_)))
+        });
+    plain.then_some(input)
 }
 
 fn input_fields(schema: &Schema, object: &SyntaxNode) -> Vec<CompletionItem> {
     let Some(ty) = cst::expected_type(schema, object) else { return vec![] };
     let Some(input) = schema.get_input_object(ty.inner_named_type()) else { return vec![] };
     let done = given(object, K::OBJECT_FIELD);
-    input
-        .fields
-        .values()
-        .filter(|f| !done.contains(f.name.as_str()))
-        .map(|f| item(&f.name, CompletionItemKind::PROPERTY, Some(f.ty.to_string()), f.description.as_deref()))
-        .collect()
+    let mut out = Vec::new();
+    for f in input.fields.values().filter(|f| !done.contains(f.name.as_str())) {
+        let i = item(&f.name, CompletionItemKind::PROPERTY, Some(f.ty.to_string()), f.description.as_deref());
+        out.push(snippet(i, format!("{}: {}", f.name, value_slot(schema, &f.ty))));
+        // a field of conditions: each condition ready, continent: { eq: "" }
+        if let Some(conds) = conditions_of(schema, &f.ty) {
+            for c in conds.fields.values() {
+                let label = format!("{}: {{ {} }}", f.name, c.name);
+                let i = item(&label, CompletionItemKind::PROPERTY, Some(c.ty.to_string()), c.description.as_deref());
+                let mut i = snippet(i, format!("{}: {{ {}: {} }}", f.name, c.name, value_slot(schema, &c.ty)));
+                i.filter_text = Some(f.name.to_string());
+                i.sort_text = Some(format!("{}~{}", f.name, c.name));
+                out.push(i);
+            }
+        }
+    }
+    out
 }
 
 /// The variables of the operation a node is in: name and type
@@ -247,6 +296,64 @@ fn input_types(schema: &Schema) -> Vec<CompletionItem> {
         .collect()
 }
 
+/// The name of what a directive at a token is on: the field, its alias first, or the fragment
+fn directive_owner(at: &SyntaxToken) -> Option<(String, SyntaxNode)> {
+    let holder = at.parent_ancestors().find(|n| matches!(n.kind(), K::FIELD | K::FRAGMENT_SPREAD | K::INLINE_FRAGMENT))?;
+    let name = match holder.kind() {
+        K::FIELD => holder
+            .children()
+            .find(|c| c.kind() == K::ALIAS)
+            .and_then(|a| cst::name_of(&a))
+            .or_else(|| cst::name_of(&holder)),
+        K::FRAGMENT_SPREAD => holder.children().find(|c| c.kind() == K::FRAGMENT_NAME).and_then(|n| cst::name_of(&n)),
+        _ => Some("fragment".to_string()),
+    }?;
+    Some((name, holder))
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+/// The directives at "@": @include and @skip with a variable of their own, defined, in the block,
+/// named by what they are on; the others with their required arguments to be given
+fn directives_at(schema: &Schema, text: &str, at: &SyntaxToken) -> Vec<CompletionItem> {
+    let mut out = directives(schema);
+    let op = at.parent().and_then(|p| cst::definition_of(&p)).filter(|d| d.kind() == K::OPERATION_DEFINITION);
+    let owner = directive_owner(at);
+    for i in out.iter_mut() {
+        let Some(d) = schema.directive_definitions.get(i.label.as_str()) else { continue };
+        if (d.name == "include" || d.name == "skip") && op.is_some() && owner.is_some() {
+            let op = op.as_ref().unwrap();
+            let (base, _) = owner.as_ref().unwrap();
+            let prefix = if d.name == "include" { "with" } else { "skip" };
+            let name = crate::newvar::unique(&format!("{prefix}{}", capital(base)), &crate::newvar::taken(schema, op));
+            let index = crate::text::LineIndex::new(text);
+            let value = if d.name == "include" { "true" } else { "false" };
+            i.insert_text = Some(format!("{}(if: ${name})", d.name));
+            i.detail = Some(format!("${name}: Boolean!"));
+            i.additional_text_edits = Some(vec![
+                crate::newvar::definition_edit(&index, op, &format!("${name}: Boolean!")),
+                crate::newvar::block_edit(text, &index, op, &name, value),
+            ]);
+            continue;
+        }
+        let required: Vec<String> = d
+            .arguments
+            .iter()
+            .filter(|a| a.ty.is_non_null() && a.default_value.is_none())
+            .enumerate()
+            .map(|(n, a)| format!("{}: ${}", a.name, n + 1))
+            .collect();
+        if !required.is_empty() {
+            i.insert_text = Some(format!("{}({})", d.name, required.join(", ")));
+            i.insert_text_format = Some(lsp_types::InsertTextFormat::SNIPPET);
+        }
+    }
+    out
+}
+
 fn directives(schema: &Schema) -> Vec<CompletionItem> {
     use ast::DirectiveLocation as L;
     schema
@@ -311,7 +418,7 @@ pub fn at(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Vec<Complet
             };
             return composite_types(schema, ty.as_deref());
         }
-        K::AT => return directives(schema),
+        K::AT => return directives_at(schema, text, &before),
         K::DOLLAR => {
             // in the definitions: those used and not defined
             if parent.as_ref().and_then(|p| p.parent()).is_some_and(|p| p.kind() == K::VARIABLE_DEFINITION) {

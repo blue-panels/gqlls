@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::collections::HashSet;
 
 /// The names of the variables an operation defines
-fn defined(op: &SyntaxNode) -> HashSet<String> {
+pub(crate) fn defined(op: &SyntaxNode) -> HashSet<String> {
     op.children()
         .filter(|c| c.kind() == K::VARIABLE_DEFINITIONS)
         .flat_map(|d| d.children().filter(|c| c.kind() == K::VARIABLE_DEFINITION).collect::<Vec<_>>())
@@ -39,7 +39,7 @@ fn type_of_use(schema: &Schema, var: &SyntaxNode) -> Option<ast::Type> {
 }
 
 /// The variables the operation uses and does not define, by name, with their types
-fn undefined(schema: &Schema, op: &SyntaxNode) -> BTreeMap<String, Option<ast::Type>> {
+pub(crate) fn undefined(schema: &Schema, op: &SyntaxNode) -> BTreeMap<String, Option<ast::Type>> {
     let have = defined(op);
     let mut out = BTreeMap::new();
     for v in op.descendants().filter(|n| n.kind() == K::VARIABLE) {
@@ -105,7 +105,7 @@ fn edit_at(index: &LineIndex, offset: usize, text: String) -> TextEdit {
 }
 
 /// The edit that puts the definition of a variable into its operation
-fn definition_edit(index: &LineIndex, op: &SyntaxNode, def: &str) -> TextEdit {
+pub(crate) fn definition_edit(index: &LineIndex, op: &SyntaxNode, def: &str) -> TextEdit {
     if let Some(defs) = op.children().find(|c| c.kind() == K::VARIABLE_DEFINITIONS) {
         let close = defs.children_with_tokens().filter_map(|e| e.into_token()).find(|t| t.kind() == K::R_PAREN);
         let has = defs.children().any(|c| c.kind() == K::VARIABLE_DEFINITION);
@@ -124,7 +124,7 @@ fn definition_edit(index: &LineIndex, op: &SyntaxNode, def: &str) -> TextEdit {
 
 /// The edit that puts the key of a variable into the block of variables after the operation, or
 /// the block with it
-fn block_edit(text: &str, index: &LineIndex, op: &SyntaxNode, key: &str, value: &str) -> TextEdit {
+pub(crate) fn block_edit(text: &str, index: &LineIndex, op: &SyntaxNode, key: &str, value: &str) -> TextEdit {
     let pair = format!("\"{key}\": {value}");
     let op_end = usize::from(op.text_range().end());
     let eol = text[op_end..].find('\n').map(|i| op_end + i).unwrap_or(text.len());
@@ -346,4 +346,20 @@ pub fn for_arguments(schema: &Schema, text: &str, op: &SyntaxNode, dollar: bool)
         }
     }
     out
+}
+
+/// A name not taken: the base, else with a number
+pub(crate) fn unique(base: &str, taken: &HashSet<String>) -> String {
+    let mut name = base.to_string();
+    let mut n = 2;
+    while taken.contains(&name) {
+        name = format!("{base}{n}");
+        n += 1;
+    }
+    name
+}
+
+/// The names taken in an operation: those defined and those used
+pub(crate) fn taken(schema: &Schema, op: &SyntaxNode) -> HashSet<String> {
+    defined(op).into_iter().chain(undefined(schema, op).into_keys()).collect()
 }
