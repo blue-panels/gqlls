@@ -30,7 +30,8 @@ fn capabilities() -> ServerCapabilities {
         text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
         completion_provider: Some(lsp_types::CompletionOptions {
             // a selection, arguments, a value, a variable, a directive, a spread, the next word
-            trigger_characters: Some(["{", "(", ":", "$", "@", ".", " "].map(String::from).to_vec()),
+            // a quote: a key or a value in the JSON of the variables
+            trigger_characters: Some(["{", "(", ":", "$", "@", ".", " ", "\""].map(String::from).to_vec()),
             ..lsp_types::CompletionOptions::default()
         }),
         hover_provider: Some(lsp_types::HoverProviderCapability::Simple(true)),
