@@ -8,4 +8,5 @@ pub mod newvar;
 pub mod operation;
 pub mod server;
 pub mod text;
+pub mod typeedit;
 pub mod workspace;

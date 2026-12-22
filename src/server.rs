@@ -11,7 +11,8 @@
 //!
 //! A file of the schema changed, as workspace/didChangeWatchedFiles tells, is read again too.
 //!
-//! Requests of gqlls: gqlls/operation and gqlls/variables (operation.rs).
+//! Requests of gqlls: gqlls/operation and gqlls/variables (operation.rs), gqlls/typeEdit
+//! (typeedit.rs).
 
 use crate::diagnostics;
 use crate::workspace::{Workspace, uri_path};
@@ -236,6 +237,22 @@ impl Server {
                                         ),
                                     }
                                 }
+                            }
+                        }
+                        crate::typeedit::TYPE_EDIT => {
+                            let get = |k: &str| req.params.get(k).and_then(Value::as_str).unwrap_or("");
+                            let offset = req.params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let result = match self.ws.schema.as_ref() {
+                                None => Err("No schema: GraphQL > Update schema...".to_string()),
+                                Some(schema) => crate::typeedit::type_edit(schema, get("text"), offset, get("type"), get("mode")),
+                            };
+                            match result {
+                                Ok(edits) => lsp_server::Response::new_ok(req.id, edits),
+                                Err(message) => lsp_server::Response::new_err(
+                                    req.id,
+                                    lsp_server::ErrorCode::RequestFailed as i32,
+                                    message,
+                                ),
                             }
                         }
                         crate::operation::VARIABLES => {
