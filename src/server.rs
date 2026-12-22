@@ -1,0 +1,200 @@
+//! The loop of the server: the messages of LSP over stdio, one after the other.
+//!
+//! initializationOptions, all optional:
+//!
+//!   { "schema": "/abs/introspection.json" }   the JSON of the introspection of the server
+//!
+//! Notifications of gqlls, from the client:
+//!
+//!   gqlls/reloadSchema   { "schema"?: path }: the schema read again, from that file when one is
+//!                        given; the problems of the open files told again by it
+//!
+//! A file of the schema changed, as workspace/didChangeWatchedFiles tells, is read again too.
+
+use crate::diagnostics;
+use crate::workspace::{Workspace, uri_path};
+use lsp_server::{Connection, Message, Notification};
+use lsp_types::notification::Notification as _;
+use lsp_types::{
+    PublishDiagnosticsParams, ServerCapabilities, TextDocumentSyncCapability, TextDocumentSyncKind,
+};
+use serde_json::Value;
+use std::path::PathBuf;
+
+pub const RELOAD_SCHEMA: &str = "gqlls/reloadSchema";
+
+fn capabilities() -> ServerCapabilities {
+    ServerCapabilities {
+        text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
+        ..ServerCapabilities::default()
+    }
+}
+
+/// The path of the schema of a value: a string, or { "path": ... }
+fn schema_path(v: &Value) -> Option<PathBuf> {
+    v.as_str()
+        .or_else(|| v.get("path").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+fn root_of(init: &Value) -> Option<PathBuf> {
+    if let Some(p) = init.get("rootUri").and_then(Value::as_str).and_then(uri_path) {
+        return Some(p);
+    }
+    init.get("workspaceFolders")
+        .and_then(Value::as_array)
+        .and_then(|f| f.first())
+        .and_then(|f| f.get("uri"))
+        .and_then(Value::as_str)
+        .and_then(uri_path)
+}
+
+struct Server {
+    connection: Connection,
+    ws: Workspace,
+}
+
+impl Server {
+    fn notify(&self, method: &str, params: impl serde::Serialize) {
+        let n = Notification::new(method.to_string(), params);
+        let _ = self.connection.sender.send(Message::Notification(n));
+    }
+
+    fn log(&self, message: &str) {
+        self.notify(
+            lsp_types::notification::LogMessage::METHOD,
+            lsp_types::LogMessageParams { typ: lsp_types::MessageType::INFO, message: message.to_string() },
+        );
+    }
+
+    /// The problems of an open file, told to the client
+    fn publish(&self, path: &PathBuf) {
+        let Some(text) = self.ws.open.get(path) else { return };
+        let diagnostics = diagnostics::of_file(&self.ws, path, text);
+        let uri = crate::workspace::path_uri(path);
+        let Ok(uri) = uri.parse() else { return };
+        self.notify(
+            lsp_types::notification::PublishDiagnostics::METHOD,
+            PublishDiagnosticsParams { uri, diagnostics, version: None },
+        );
+    }
+
+    fn publish_all(&self) {
+        let paths: Vec<PathBuf> = self.ws.open.keys().cloned().collect();
+        for p in &paths {
+            self.publish(p);
+        }
+    }
+
+    fn reload_schema(&mut self) {
+        self.ws.load_schema();
+        match (&self.ws.schema_error, &self.ws.schema) {
+            (Some(e), _) => self.log(&format!("gqlls: {e}")),
+            (None, Some(s)) => self.log(&format!("gqlls: the schema has {} types", s.types.len())),
+            _ => {}
+        }
+        self.publish_all();
+    }
+
+    fn on_notification(&mut self, n: Notification) {
+        let params = &n.params;
+        let path_of = |p: &Value| {
+            p.get("textDocument").and_then(|d| d.get("uri")).and_then(Value::as_str).and_then(uri_path)
+        };
+        match n.method.as_str() {
+            "textDocument/didOpen" => {
+                if let (Some(path), Some(text)) = (
+                    path_of(params),
+                    params.get("textDocument").and_then(|d| d.get("text")).and_then(Value::as_str),
+                ) {
+                    self.ws.open.insert(path.clone(), text.to_string());
+                    // a fragment of it may be of the others
+                    self.publish_all();
+                }
+            }
+            "textDocument/didChange" => {
+                // the whole text, as the server asks
+                let text = params
+                    .get("contentChanges")
+                    .and_then(Value::as_array)
+                    .and_then(|c| c.last())
+                    .and_then(|c| c.get("text"))
+                    .and_then(Value::as_str);
+                if let (Some(path), Some(text)) = (path_of(params), text) {
+                    self.ws.open.insert(path, text.to_string());
+                    self.publish_all();
+                }
+            }
+            "textDocument/didClose" => {
+                if let Some(path) = path_of(params) {
+                    self.ws.open.remove(&path);
+                    if let Ok(uri) = crate::workspace::path_uri(&path).parse() {
+                        self.notify(
+                            lsp_types::notification::PublishDiagnostics::METHOD,
+                            PublishDiagnosticsParams { uri, diagnostics: vec![], version: None },
+                        );
+                    }
+                    self.publish_all();
+                }
+            }
+            "workspace/didChangeWatchedFiles" => {
+                let changed = params.get("changes").and_then(Value::as_array).is_some_and(|c| {
+                    c.iter().filter_map(|c| c.get("uri").and_then(Value::as_str)).filter_map(uri_path).any(
+                        |p| Some(&p) == self.ws.schema_path.as_ref(),
+                    )
+                });
+                if changed {
+                    self.reload_schema();
+                } else {
+                    self.publish_all();
+                }
+            }
+            RELOAD_SCHEMA => {
+                if let Some(path) = params.get("schema").and_then(schema_path) {
+                    self.ws.schema_path = Some(path);
+                }
+                self.reload_schema();
+            }
+            _ => {}
+        }
+    }
+
+    fn run(&mut self) -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
+        while let Ok(message) = self.connection.receiver.recv() {
+            match message {
+                Message::Request(req) => {
+                    if self.connection.handle_shutdown(&req)? {
+                        return Ok(());
+                    }
+                    let response = lsp_server::Response::new_err(
+                        req.id,
+                        lsp_server::ErrorCode::MethodNotFound as i32,
+                        format!("gqlls has no {}", req.method),
+                    );
+                    self.connection.sender.send(Message::Response(response))?;
+                }
+                Message::Notification(n) => self.on_notification(n),
+                Message::Response(_) => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The server on stdio, until the client says exit
+pub fn serve() -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
+    let (connection, io) = Connection::stdio();
+    let caps = serde_json::to_value(capabilities())?;
+    let init = connection.initialize(caps)?;
+    let mut ws = Workspace { root: root_of(&init), ..Workspace::default() };
+    if let Some(opts) = init.get("initializationOptions") {
+        ws.schema_path = opts.get("schema").and_then(schema_path);
+    }
+    let mut server = Server { connection, ws };
+    server.reload_schema();
+    server.run()?;
+    drop(server);
+    io.join()?;
+    Ok(())
+}

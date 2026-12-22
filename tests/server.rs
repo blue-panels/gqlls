@@ -1,0 +1,228 @@
+//! The server as a client sees it: the program run, LSP on its stdin and stdout.
+
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+pub struct Client {
+    child: Child,
+    stdin: ChildStdin,
+    messages: mpsc::Receiver<Value>,
+    next_id: i64,
+    /// the notifications read while waiting for something else
+    pub seen: Vec<Value>,
+}
+
+impl Client {
+    /// The server started on root, initialized with these options
+    pub fn start(root: &Path, options: Value) -> Client {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_gqlls"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("gqlls runs");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut r = BufReader::new(stdout);
+            loop {
+                let mut len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if r.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let line = line.trim_end();
+                    if line.is_empty() {
+                        break;
+                    }
+                    if let Some(n) = line.strip_prefix("Content-Length: ") {
+                        len = n.parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                if tx.send(serde_json::from_slice(&body).unwrap()).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut c = Client { child, stdin, messages: rx, next_id: 0, seen: vec![] };
+        let root_uri = format!("file://{}", root.display());
+        c.request("initialize", json!({"processId": null, "rootUri": root_uri, "capabilities": {},
+                                        "initializationOptions": options}));
+        c.notify("initialized", json!({}));
+        c
+    }
+
+    fn send(&mut self, v: Value) {
+        let body = v.to_string();
+        write!(self.stdin, "Content-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    pub fn notify(&mut self, method: &str, params: Value) {
+        self.send(json!({"jsonrpc": "2.0", "method": method, "params": params}));
+    }
+
+    fn recv(&mut self) -> Value {
+        self.messages.recv_timeout(Duration::from_secs(10)).expect("an answer of gqlls in 10 s")
+    }
+
+    /// The result of a request, or its error as {"error": ...}
+    pub fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        loop {
+            let m = self.recv();
+            if m.get("id") == Some(&json!(id)) && m.get("method").is_none() {
+                return m.get("result").cloned().unwrap_or_else(|| json!({"error": m["error"]}));
+            }
+            self.seen.push(m);
+        }
+    }
+
+    /// The next diagnostics published for uri
+    pub fn diagnostics(&mut self, uri: &str) -> Vec<Value> {
+        if let Some(i) = self.seen.iter().position(|m| {
+            m["method"] == "textDocument/publishDiagnostics" && m["params"]["uri"] == uri
+        }) {
+            let m = self.seen.remove(i);
+            return m["params"]["diagnostics"].as_array().unwrap().clone();
+        }
+        loop {
+            let m = self.recv();
+            if m["method"] == "textDocument/publishDiagnostics" && m["params"]["uri"] == uri {
+                return m["params"]["diagnostics"].as_array().unwrap().clone();
+            }
+            self.seen.push(m);
+        }
+    }
+
+    /// Forget the notifications seen so far
+    pub fn drain(&mut self) {
+        while let Ok(m) = self.messages.recv_timeout(Duration::from_millis(300)) {
+            self.seen.push(m);
+        }
+        self.seen.clear();
+    }
+
+    pub fn open(&mut self, uri: &str, text: &str) {
+        self.notify("textDocument/didOpen", json!({"textDocument": {"uri": uri, "languageId": "graphql",
+                                                                      "version": 1, "text": text}}));
+    }
+
+    pub fn change(&mut self, uri: &str, version: i64, text: &str) {
+        self.notify("textDocument/didChange", json!({"textDocument": {"uri": uri, "version": version},
+                                                       "contentChanges": [{"text": text}]}));
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.request("shutdown", Value::Null);
+        self.notify("exit", Value::Null);
+        let _ = self.child.wait();
+    }
+}
+
+pub fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR")))
+}
+
+/// A directory of its own for a test, with files
+pub fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("gqlls-test-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (f, text) in files {
+        let p = dir.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+    dir
+}
+
+fn messages(d: &[Value]) -> Vec<String> {
+    d.iter().map(|d| d["message"].as_str().unwrap().to_string()).collect()
+}
+
+#[test]
+fn problems_by_the_schema_and_the_fragments_beside() {
+    let dir = project("problems", &[("sub/frags.gql", "fragment Names on Country { name native }\n")]);
+    let mut c = Client::start(&dir, json!({"schema": fixture("countries.json")}));
+    let uri = format!("file://{}/shop.graphql", dir.display());
+    // the line of the client is a comment; the emoji before the error counts two units of UTF-16
+    let text = "# @endpoint https://countries.trevorblades.com/graphql\n\
+                query One { country(code: \"\u{1F600}\") { ...Names capitall } }\n";
+    c.open(&uri, text);
+    let d = c.diagnostics(&uri);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert!(d[0]["message"].as_str().unwrap().contains("capitall"), "{d:?}");
+    let col = "query One { country(code: \"\u{1F600}\") { ...Names ".encode_utf16().count();
+    assert_eq!(d[0]["range"]["start"], json!({"line": 1, "character": col}));
+    assert_eq!(d[0]["range"]["end"], json!({"line": 1, "character": col + "capitall".len()}));
+
+    // corrected: none
+    c.change(&uri, 2, "query One { country(code: \"CZ\") { ...Names capital } }\n");
+    assert_eq!(c.diagnostics(&uri), Vec::<Value>::new());
+
+    // a fragment that is nowhere, an unknown argument
+    c.change(&uri, 3, "query One { country(id: \"CZ\") { ...Nope } }\n");
+    let m = messages(&c.diagnostics(&uri));
+    assert!(m.iter().any(|m| m.contains("Nope")), "{m:?}");
+    assert!(m.iter().any(|m| m.contains("id")), "{m:?}");
+}
+
+#[test]
+fn syntax_alone_while_the_text_does_not_read() {
+    let dir = project("syntax", &[]);
+    let mut c = Client::start(&dir, json!({"schema": fixture("countries.json")}));
+    let uri = format!("file://{}/a.graphql", dir.display());
+    c.open(&uri, "query One { country(code: \"CZ\") { name ");
+    let d = c.diagnostics(&uri);
+    assert!(!d.is_empty());
+    assert!(messages(&d).iter().all(|m| m.contains("syntax") || m.contains("expected")), "{d:?}");
+}
+
+#[test]
+fn no_schema_then_one() {
+    let dir = project("reload", &[]);
+    let mut c = Client::start(&dir, json!({}));
+    let uri = format!("file://{}/a.graphql", dir.display());
+    // without a schema only what GraphQL itself forbids
+    c.open(&uri, "query One { orders { id } }\n");
+    assert_eq!(c.diagnostics(&uri), Vec::<Value>::new());
+    // the schema of countries has no orders
+    c.notify("gqlls/reloadSchema", json!({"schema": fixture("countries.json")}));
+    let m = messages(&c.diagnostics(&uri));
+    assert!(m.iter().any(|m| m.contains("orders")), "{m:?}");
+    // that of roots has them under the root Root
+    c.notify("gqlls/reloadSchema", json!({"schema": fixture("roots.json")}));
+    assert_eq!(c.diagnostics(&uri), Vec::<Value>::new());
+}
+
+#[test]
+fn a_schema_that_does_not_read_keeps_the_one_before() {
+    let dir = project("bad", &[("bad.json", "{\"errors\": [{\"message\": \"introspection is off\"}]}")]);
+    let mut c = Client::start(&dir, json!({"schema": fixture("countries.json")}));
+    let uri = format!("file://{}/a.graphql", dir.display());
+    c.open(&uri, "query One { orders { id } }\n");
+    assert_eq!(c.diagnostics(&uri).len(), 1);
+    c.drain();
+    c.notify("gqlls/reloadSchema", json!({"schema": dir.join("bad.json")}));
+    // still the schema of countries
+    assert_eq!(c.diagnostics(&uri).len(), 1);
+    assert!(
+        c.seen.iter().any(|m| m["method"] == "window/logMessage"
+            && m["params"]["message"].as_str().unwrap().contains("introspection is off")),
+        "{:?}",
+        c.seen
+    );
+}
