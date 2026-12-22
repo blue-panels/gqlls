@@ -147,4 +147,9 @@ fn the_block_of_variables() {
     let l = labels(&ws, "query Q($s: OrderStatus) { orders { id } }\n# @variab|les {%\n# {}\n# %}\n");
     assert!(l.is_empty(), "{l:?}");
     assert!(labels(&ws, "query Q($s: OrderStatus) { orders { id } }\n# { \"s\": |\n").is_empty());
+    // a scalar of any text: the empty string to be filled; on the countries, a key
+    let ws = workspace("countries", None);
+    let f = "query Country($code: ID!) { country(code: $code) { name } }\n# @variables {%\n";
+    assert_eq!(labels(&ws, &format!("{f}# {{ \"code\": | }}\n# %}}\n")), vec!["\"\""]);
+    assert_eq!(labels(&ws, &format!("{f}# {{ |\n# %}}\n")), vec!["code"]);
 }

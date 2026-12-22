@@ -460,6 +460,20 @@ pub fn variables(ws: &Workspace, text: &str, offset: usize, json: &str, json_off
             out.push(json_item(b, b.to_string(), CompletionItemKind::VALUE, Some(named.clone()), None));
         }
     }
+    // a value of a scalar of any text or number: the empty one of its kind, to be filled
+    let blank = match named.as_str() {
+        _ if ty.is_list() => None,
+        "ID" | "String" => Some("\"\""),
+        "Int" => Some("0"),
+        "Float" => Some("0.0"),
+        _ => match schema.and_then(|s| s.types.get(named.as_str())) {
+            Some(ExtendedType::Scalar(_)) => Some("\"\""),
+            _ => None,
+        },
+    };
+    if let Some(b) = blank {
+        out.push(json_item(b, b.to_string(), CompletionItemKind::VALUE, Some(ty.to_string()), None));
+    }
     if ty.is_list() {
         out.push(json_item("[]", "[]".to_string(), CompletionItemKind::VALUE, Some(ty.to_string()), None));
     }
