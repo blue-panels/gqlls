@@ -1,0 +1,169 @@
+//! gqlls/operation and gqlls/variables, by their functions.
+
+use gqlls::introspection;
+use gqlls::operation::{self, json_place};
+use gqlls::workspace::Workspace;
+use std::path::PathBuf;
+
+fn workspace(root: Option<PathBuf>) -> Workspace {
+    let path = format!("{}/tests/fixtures/roots.json", env!("CARGO_MANIFEST_DIR"));
+    let json = std::fs::read_to_string(&path).unwrap();
+    Workspace { schema: Some(introspection::read(&json, &path).unwrap()), root, ..Workspace::default() }
+}
+
+fn dir(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("gqlls-op-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    for (f, t) in files {
+        std::fs::write(d.join(f), t).unwrap();
+    }
+    d
+}
+
+const FILE: &str = concat!(
+    "# @endpoint http://h/graphql\n",
+    "\n",
+    "query Orders($first: Int = 10, $status: OrderStatus) {\n",
+    "  orders(first: $first, status: $status) { ...A }\n",
+    "}\n",
+    "# @variables {%\n",
+    "# { \"first\": 5 }\n",
+    "# %}\n",
+    "\n",
+    "mutation Cancel($id: ID!) { cancel(id: $id) { id } }\n",
+    "\n",
+    "fragment A on Order { id ...B }\n",
+);
+
+#[test]
+fn the_operation_with_its_fragments() {
+    let d = dir("op", &[("b.gql", "\n\nfragment B on Order { status }\n")]);
+    let ws = workspace(Some(d.clone()));
+    let path = d.join("q.graphql");
+    let at = FILE.find("orders(").unwrap();
+    let op = operation::operation(&ws, &path, FILE, at, None).unwrap();
+    assert_eq!(op.operation_name.as_deref(), Some("Orders"));
+    assert_eq!(op.operation_type, "query");
+    assert_eq!(
+        op.query,
+        concat!(
+            "query Orders($first: Int = 10, $status: OrderStatus) {\n",
+            "  orders(first: $first, status: $status) { ...A }\n",
+            "}\n",
+            "fragment B on Order { status }\n",
+            "fragment A on Order { id ...B }",
+        )
+    );
+    // the pieces: where each starts in its file, and its lines in the query
+    assert_eq!(op.pieces.len(), 3);
+    assert_eq!((op.pieces[0].line, op.pieces[0].character, op.pieces[0].query_line, op.pieces[0].lines), (2, 0, 0, 3));
+    assert!(op.pieces[1].uri.ends_with("/b.gql"));
+    assert_eq!((op.pieces[1].line, op.pieces[1].query_line, op.pieces[1].lines), (2, 3, 1));
+    assert!(op.pieces[2].uri.ends_with("/q.graphql"));
+    assert_eq!((op.pieces[2].line, op.pieces[2].query_line), (11, 4));
+    // the skeleton of the variables, with their defaults
+    assert_eq!(serde_json::to_string(&op.variables).unwrap(), r#"{"first":10,"status":null}"#);
+
+    // the other operation; an anonymous one
+    let op = operation::operation(&ws, &path, FILE, FILE.find("cancel(").unwrap(), None).unwrap();
+    assert_eq!(op.operation_name.as_deref(), Some("Cancel"));
+    assert_eq!(op.operation_type, "mutation");
+    assert_eq!(op.pieces.len(), 1);
+    let op = operation::operation(&ws, &path, "{ orders { id } }", 3, None).unwrap();
+    assert_eq!(op.operation_name, None);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn where_the_cursor_is() {
+    let ws = workspace(None);
+    let path = PathBuf::from("/nowhere/q.graphql");
+    let err = |offset: usize, range: Option<(usize, usize)>| {
+        operation::operation(&ws, &path, FILE, offset, range).err().unwrap_or_default()
+    };
+    // on a fragment; between the definitions of a file of more than one
+    assert!(err(FILE.find("id ...B").unwrap(), None).starts_with("Not an operation"));
+    assert_eq!(err(FILE.find("\n\nmutation").unwrap() + 1, None), "No operation under the cursor");
+    // the only operation of a file from anywhere
+    let one = "# @endpoint x\n\nquery Q { orders { id } }\n";
+    assert_eq!(operation::operation(&ws, &path, one, 2, None).unwrap().operation_name.as_deref(), Some("Q"));
+    // a selection: of one operation, of two, of none
+    let m = FILE.find("mutation").unwrap();
+    let range = (m, m + "mutation Cancel($id: ID!) { cancel(id: $id) { id } }".len());
+    assert_eq!(operation::operation(&ws, &path, FILE, 0, Some(range)).unwrap().operation_name.as_deref(), Some("Cancel"));
+    assert_eq!(err(0, Some((0, FILE.len()))), "Select one operation");
+    assert_eq!(err(0, Some((0, 5))), "No operation in the selection");
+}
+
+#[test]
+fn fragments_missing_twice_round() {
+    let ws = workspace(None);
+    let path = PathBuf::from("/nowhere/q.graphql");
+    let e = operation::operation(&ws, &path, "query Q { orders { ...Nope } }", 3, None).err().unwrap();
+    assert_eq!(e, "No fragment Nope (of Q)");
+    let round = "query Q { orders { ...A } }\nfragment A on Order { ...B }\nfragment B on Order { ...A }";
+    let e = operation::operation(&ws, &path, round, 3, None).err().unwrap();
+    assert_eq!(e, "The fragments go round: Q -> A -> B -> A");
+    let d = dir("twice", &[("b.gql", "fragment A on Order { id }\n")]);
+    let ws = workspace(Some(d.clone()));
+    let e = operation::operation(&ws, &d.join("q.graphql"), "query Q { orders { ...A } }\nfragment A on Order { id }", 3, None)
+        .err()
+        .unwrap();
+    assert!(e.starts_with("The fragment A is twice:"), "{e}");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn places_in_json() {
+    let p = json_place("{ \"first\": 5, ", 14).unwrap();
+    assert!(p.key && p.path.is_empty() && p.given == vec!["first".to_string()]);
+    let p = json_place("{ \"status\": ", 12).unwrap();
+    assert!(!p.key && p.path == vec![Some("status".to_string())]);
+    let p = json_place("{ \"status\": \"PA", 15).unwrap();
+    assert!(!p.key && p.in_string);
+    let p = json_place("{ \"filter\": { \"li", 17).unwrap();
+    assert!(p.key && p.in_string && p.path == vec![Some("filter".to_string())]);
+    let p = json_place("{ \"ids\": [", 10).unwrap();
+    assert!(!p.key && p.path == vec![Some("ids".to_string()), None]);
+    assert!(json_place("", 0).is_none());
+}
+
+fn var_labels(op_text: &str, json: &str) -> Vec<(String, String)> {
+    let ws = workspace(None);
+    let at = json.find('|').unwrap();
+    let json = json.replacen('|', "", 1);
+    operation::variables(&ws, op_text, 3, &json, at)
+        .into_iter()
+        .map(|i| (i.label, i.insert_text.unwrap_or_default()))
+        .collect()
+}
+
+#[test]
+fn variables_completion() {
+    let op = "query Q($first: Int, $status: OrderStatus, $f: OrderFilter!, $flag: Boolean) { orders { id } }";
+    // the names, those given not again, with their quotes and colon
+    let l = var_labels(op, "{ \"first\": 5, |");
+    assert!(l.contains(&("status".to_string(), "\"status\": ".to_string())), "{l:?}");
+    assert!(!l.iter().any(|(n, _)| n == "first"));
+    // typed in quotes: the name alone
+    let l = var_labels(op, "{ \"sta|");
+    assert!(l.contains(&("status".to_string(), "status".to_string())), "{l:?}");
+    // the values of an enum, quoted unless in quotes
+    let l = var_labels(op, "{ \"status\": |");
+    assert!(l.contains(&("PAID".to_string(), "\"PAID\"".to_string())) && l.iter().any(|(n, _)| n == "null"), "{l:?}");
+    let l = var_labels(op, "{ \"status\": \"P|");
+    assert!(l.contains(&("PAID".to_string(), "PAID".to_string())), "{l:?}");
+    // the fields of an input object; a required one has no null
+    let l = var_labels(op, "{ \"f\": { |");
+    assert!(l.iter().any(|(n, _)| n == "limit") && l.iter().any(|(n, _)| n == "status"), "{l:?}");
+    let l = var_labels(op, "{ \"f\": |");
+    assert!(l.iter().any(|(n, _)| n == "{}") && !l.iter().any(|(n, _)| n == "null"), "{l:?}");
+    // a value in an object in the object
+    let l = var_labels(op, "{ \"f\": { \"status\": |");
+    assert!(l.iter().any(|(n, _)| n == "NEW"), "{l:?}");
+    let l = var_labels(op, "{ \"flag\": |");
+    assert!(l.iter().any(|(n, _)| n == "true") && l.iter().any(|(n, _)| n == "false"), "{l:?}");
+    // nothing yet: the object
+    assert_eq!(var_labels(op, "|"), vec![("{}".to_string(), "{}".to_string())]);
+}

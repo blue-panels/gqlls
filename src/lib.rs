@@ -3,6 +3,7 @@ pub mod cst;
 pub mod diagnostics;
 pub mod introspection;
 pub mod navigate;
+pub mod operation;
 pub mod server;
 pub mod text;
 pub mod workspace;

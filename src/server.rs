@@ -10,6 +10,8 @@
 //!                        given; the problems of the open files told again by it
 //!
 //! A file of the schema changed, as workspace/didChangeWatchedFiles tells, is read again too.
+//!
+//! Requests of gqlls: gqlls/operation and gqlls/variables (operation.rs).
 
 use crate::diagnostics;
 use crate::workspace::{Workspace, uri_path};
@@ -208,6 +210,40 @@ impl Server {
                                 crate::navigate::definition(&self.ws, &path, &text, offset)
                             });
                             lsp_server::Response::new_ok(req.id, location)
+                        }
+                        crate::operation::OPERATION => {
+                            let range = req.params.get("range").cloned().and_then(|r| {
+                                let r: lsp_types::Range = serde_json::from_value(r).ok()?;
+                                let path = req.params.get("textDocument")?.get("uri")?.as_str().and_then(uri_path)?;
+                                let text = self.ws.text_of(&path)?;
+                                let index = crate::text::LineIndex::new(&text);
+                                Some((index.offset(r.start), index.offset(r.end)))
+                            });
+                            match file_offset(&self.ws, &req.params) {
+                                None => lsp_server::Response::new_err(
+                                    req.id,
+                                    lsp_server::ErrorCode::InvalidParams as i32,
+                                    "no such file".to_string(),
+                                ),
+                                Some((path, text, offset)) => {
+                                    match crate::operation::operation(&self.ws, &path, &text, offset, range) {
+                                        Ok(op) => lsp_server::Response::new_ok(req.id, op),
+                                        Err(message) => lsp_server::Response::new_err(
+                                            req.id,
+                                            lsp_server::ErrorCode::RequestFailed as i32,
+                                            message,
+                                        ),
+                                    }
+                                }
+                            }
+                        }
+                        crate::operation::VARIABLES => {
+                            let json = req.params.get("variables").and_then(Value::as_str).unwrap_or("");
+                            let json_offset = req.params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let items = file_offset(&self.ws, &req.params)
+                                .map(|(_, text, offset)| crate::operation::variables(&self.ws, &text, offset, json, json_offset))
+                                .unwrap_or_default();
+                            lsp_server::Response::new_ok(req.id, items)
                         }
                         _ => lsp_server::Response::new_err(
                             req.id,
