@@ -166,14 +166,17 @@ fn snippets_of_fields() {
             .find(|i| i.label == label)
             .and_then(|i| i.insert_text)
     };
-    let q = "query { country(code: \"CZ\") { cont| } }";
-    assert_eq!(insert(q, "continent").as_deref(), Some("continent { $0 }"));
+    let q = "query {\n  country(code: \"CZ\") {\n    cont|\n  }\n}";
+    assert_eq!(insert(q, "continent").as_deref(), Some("continent {\n      $0\n    }"));
     // a scalar: the name alone
     assert_eq!(insert(q, "capital"), None);
     // a required argument, then the braces
-    assert_eq!(insert("{ coun| }", "country").as_deref(), Some("country(code: $1) { $0 }"));
+    assert_eq!(insert("{ coun| }", "country").as_deref(), Some("country(code: $1) {\n  $0\n}"));
     // an optional argument only: the braces alone
-    assert_eq!(insert("{ coun| }", "countries").as_deref(), Some("countries { $0 }"));
+    assert_eq!(insert("{ coun| }", "countries").as_deref(), Some("countries {\n  $0\n}"));
+    // a line indented by a tab: a tab deeper
+    assert_eq!(insert("{\n\tcountry(code: \"CZ\") {\n\t\tcont|\n\t}\n}", "continent").as_deref(),
+               Some("continent {\n\t\t\t$0\n\t\t}"));
     // a bracket there already: the name alone
     assert_eq!(insert("query { country(code: \"CZ\") { cont| { name } } }", "continent"), None);
     assert_eq!(insert("{ coun|(code: \"CZ\") { name } }", "country"), None);
