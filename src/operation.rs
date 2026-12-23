@@ -453,8 +453,16 @@ pub fn variables(ws: &Workspace, text: &str, offset: usize, json: &str, json_off
         }
     }
     let Some(place) = json_place(json, json_offset) else {
-        // nothing yet: the object of the variables
-        return vec![json_item("{}", "{}".to_string(), CompletionItemKind::VALUE, None, None)];
+        // nothing yet: the object of a variable, its value empty, or of none
+        let mut out = Vec::new();
+        if let Some(schema) = ws.schema.as_deref().filter(|_| json.trim().is_empty()) {
+            for name in &order {
+                let insert = format!("{{\"{name}\": {}}}", crate::newvar::blank(schema, &vars[name]));
+                out.push(json_item(name, insert, CompletionItemKind::VARIABLE, Some(vars[name].to_string()), None));
+            }
+        }
+        out.push(json_item("{}", "{}".to_string(), CompletionItemKind::VALUE, None, None));
+        return out;
     };
     let quote = |s: &str| if place.in_string { s.to_string() } else { format!("\"{s}\"") };
     let schema = ws.schema.as_deref();

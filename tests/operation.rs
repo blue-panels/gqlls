@@ -165,7 +165,10 @@ fn variables_completion() {
     let l = var_labels(op, "{ \"flag\": |");
     assert!(l.iter().any(|(n, _)| n == "true") && l.iter().any(|(n, _)| n == "false"), "{l:?}");
     // nothing yet: the object
-    assert_eq!(var_labels(op, "|"), vec![("{}".to_string(), "{}".to_string())]);
+    // nothing yet: the object of each variable, its value empty, then an empty one
+    let l = var_labels(op, "|");
+    assert_eq!(l[0], ("first".to_string(), "{\"first\": 0}".to_string()));
+    assert_eq!(l.last().unwrap(), &("{}".to_string(), "{}".to_string()));
 }
 
 #[test]
