@@ -458,7 +458,7 @@ pub fn at(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Vec<Complet
     let root = cst::tree(text);
     // in the block of variables of an operation, as bluerig keeps it: its JSON
     if let Some(block) = crate::operation::variables_block(text, offset) {
-        return crate::operation::variables(ws, text, block.operation, &block.json, block.json_offset);
+        return crate::operation::variables(ws, text, block.operation, &block.json, block.json_offset, false);
     }
     // a wildcard pattern in the string of a regex: the regular expression of it
     if let Some(left) = cst::token_left(&root, offset) {

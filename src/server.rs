@@ -174,6 +174,7 @@ impl Server {
                     self.publish_all();
                 }
             }
+            crate::values::FORGET_VALUES => self.ws.values.forget(),
             RELOAD_SCHEMA => {
                 if let Some(path) = params.get("schema").and_then(schema_path) {
                     self.ws.schema_path = Some(path);
@@ -289,6 +290,14 @@ impl Server {
                             let ty = self.ws.schema.as_ref().and_then(|s| crate::typeedit::type_at(s, text, offset));
                             lsp_server::Response::new_ok(req.id, serde_json::json!({ "type": ty }))
                         }
+                        crate::values::RESPONSE_VALUES => {
+                            let get = |k: &str| req.params.get(k).and_then(Value::as_str).unwrap_or("");
+                            let types = match self.ws.schema.as_ref() {
+                                Some(schema) => self.ws.values.take(schema, get("query"), get("body")),
+                                None => 0,
+                            };
+                            lsp_server::Response::new_ok(req.id, serde_json::json!({ "types": types }))
+                        }
                         crate::operation::VARIABLES_FILL => {
                             let get = |k: &str| req.params.get(k).and_then(Value::as_str).unwrap_or("");
                             let offset = req.params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -300,8 +309,11 @@ impl Server {
                         crate::operation::VARIABLES => {
                             let json = req.params.get("variables").and_then(Value::as_str).unwrap_or("");
                             let json_offset = req.params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let asked = req.params.get("asked").and_then(Value::as_bool).unwrap_or(false);
                             let items = file_offset(&self.ws, &req.params)
-                                .map(|(_, text, offset)| crate::operation::variables(&self.ws, &text, offset, json, json_offset))
+                                .map(|(_, text, offset)| {
+                                    crate::operation::variables(&self.ws, &text, offset, json, json_offset, asked)
+                                })
                                 .unwrap_or_default();
                             lsp_server::Response::new_ok(req.id, items)
                         }

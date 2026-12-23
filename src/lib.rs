@@ -9,4 +9,5 @@ pub mod operation;
 pub mod server;
 pub mod text;
 pub mod typeedit;
+pub mod values;
 pub mod workspace;

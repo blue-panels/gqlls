@@ -28,6 +28,8 @@ pub struct Workspace {
     pub schema_error: Option<String>,
     /// The text of the files the editor has open, by path
     pub open: HashMap<PathBuf, String>,
+    /// The values the fields had in the responses the client has told of
+    pub values: crate::values::Values,
 }
 
 impl Workspace {

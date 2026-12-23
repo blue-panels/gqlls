@@ -14,10 +14,12 @@
 //! fragments come from the file and the other files of the project.  An error is a message for
 //! the user: no operation there, a fragment missing, defined twice, or going round.
 //!
-//! gqlls/variables { textDocument, position, variables, offset }: what may be written at the
+//! gqlls/variables { textDocument, position, variables, offset, asked? }: what may be written at the
 //! byte offset of the JSON of the variables of the operation under the cursor: the names of its
 //! variables, the fields of input objects, the values of enums, true, false and null, by the
-//! types the operation gives them.
+//! types the operation gives them.  asked, the user wants the list: the values the field had in
+//! the responses (values.rs) by what is typed of one, or, with none known, an item whose data has
+//! "ask", the query that gets them.
 //!
 //! gqlls/variablesFill { text, offset, variables }: { "variables" }, the JSON of the variables of
 //! the operation at the byte offset with an empty value for each required one it has not; null
@@ -438,7 +440,14 @@ fn json_item(label: &str, insert: String, kind: CompletionItemKind, detail: Opti
 
 /// What may be written at a byte offset of the JSON of the variables of the operation under the
 /// cursor of a file
-pub fn variables(ws: &Workspace, text: &str, offset: usize, json: &str, json_offset: usize) -> Vec<CompletionItem> {
+pub fn variables(
+    ws: &Workspace,
+    text: &str,
+    offset: usize,
+    json: &str,
+    json_offset: usize,
+    asked: bool,
+) -> Vec<CompletionItem> {
     let root = cst::tree(text);
     let Ok(op) = find_operation(&root, offset, None) else { return vec![] };
     let mut vars: HashMap<String, ast::Type> = HashMap::new();
@@ -504,6 +513,36 @@ pub fn variables(ws: &Workspace, text: &str, offset: usize, json: &str, json_off
                 out.push(json_item("{}", "{}".to_string(), CompletionItemKind::VALUE, Some(named.clone()), None));
             }
             _ => {}
+        }
+    }
+    // the values it had, by what is typed of one or of its name
+    if let Some(schema) = schema.filter(|_| asked) {
+        if let Some(source) = crate::values::source(schema, &op, &place.path) {
+            let end = json_offset.min(json.len());
+            let typed = if place.in_string { json[..end].rsplit('"').next().unwrap_or("") } else { "" };
+            let typed = typed.to_lowercase();
+            let known = ws.values.of(&source);
+            for k in known {
+                let value = k.value.as_str().map(String::from).unwrap_or_else(|| k.value.to_string());
+                if !value.to_lowercase().starts_with(&typed) && !k.label.to_lowercase().starts_with(&typed) {
+                    continue;
+                }
+                let insert = if k.value.is_string() && !place.in_string { k.value.to_string() } else { value.clone() };
+                out.push(json_item(&value, insert, CompletionItemKind::VALUE, Some(k.label.clone()), None));
+            }
+            if known.is_empty() {
+                if let Some((query, what)) = crate::values::question(schema, &source) {
+                    let mut i = json_item(
+                        &format!("Ask the server: {what}"),
+                        String::new(),
+                        CompletionItemKind::REFERENCE,
+                        None,
+                        None,
+                    );
+                    i.data = Some(serde_json::json!({ "ask": query }));
+                    out.push(i);
+                }
+            }
         }
     }
     if place.in_string {

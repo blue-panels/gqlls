@@ -133,7 +133,7 @@ fn var_labels(op_text: &str, json: &str) -> Vec<(String, String)> {
     let ws = workspace(None);
     let at = json.find('|').unwrap();
     let json = json.replacen('|', "", 1);
-    operation::variables(&ws, op_text, 3, &json, at)
+    operation::variables(&ws, op_text, 3, &json, at, false)
         .into_iter()
         .map(|i| (i.label, i.insert_text.unwrap_or_default()))
         .collect()
