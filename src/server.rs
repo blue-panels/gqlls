@@ -40,6 +40,7 @@ fn capabilities() -> ServerCapabilities {
         }),
         hover_provider: Some(lsp_types::HoverProviderCapability::Simple(true)),
         definition_provider: Some(lsp_types::OneOf::Left(true)),
+        references_provider: Some(lsp_types::OneOf::Left(true)),
         ..ServerCapabilities::default()
     }
 }
@@ -215,6 +216,20 @@ impl Server {
                                 crate::navigate::definition(&self.ws, &path, &text, offset)
                             });
                             lsp_server::Response::new_ok(req.id, location)
+                        }
+                        "textDocument/references" => {
+                            let declaration = req
+                                .params
+                                .get("context")
+                                .and_then(|c| c.get("includeDeclaration"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let places = file_offset(&self.ws, &req.params)
+                                .map(|(path, text, offset)| {
+                                    crate::navigate::references(&self.ws, &path, &text, offset, declaration)
+                                })
+                                .unwrap_or_default();
+                            lsp_server::Response::new_ok(req.id, places)
                         }
                         crate::operation::OPERATION => {
                             let range = req.params.get("range").cloned().and_then(|r| {

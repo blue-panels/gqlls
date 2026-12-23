@@ -1,9 +1,11 @@
-//! Hover and definition: what a name under the cursor is, and where it is defined.
+//! Hover, definition and references: what a name under the cursor is, where it is defined, and
+//! where it is used.
 //!
 //! Hover tells a field as `Type.field: T` with its arguments, an argument, a type, a value of an
 //! enum, a variable, a fragment, a directive, each with its description.  Definition goes from a
 //! spread to its fragment, in the file or in another of the project, and from a variable to its
-//! definition in the operation.
+//! definition in the operation.  References are those of a fragment, in every file of the project,
+//! and of a variable, in its operation.
 
 use crate::cst::{self, K};
 use crate::text::LineIndex;
@@ -182,4 +184,46 @@ pub fn definition(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Opt
         }
         _ => None,
     }
+}
+
+/// Where the fragment or the variable at a byte offset is used, its definition too with
+/// `declaration`: in the order of the files, the file of the cursor first
+pub fn references(ws: &Workspace, path: &Path, text: &str, offset: usize, declaration: bool) -> Vec<Location> {
+    let root = cst::tree(text);
+    let Some(token) = name_at(&root, offset) else { return vec![] };
+    let Some(node) = owner(&token) else { return vec![] };
+    let name = token.text().to_string();
+    let mut out = Vec::new();
+    let mut collect = |file: &Path, text: &str, under: &SyntaxNode, kind: apollo_parser::SyntaxKind| {
+        let Ok(uri) = path_uri(file).parse::<lsp_types::Uri>() else { return };
+        let index = LineIndex::new(text);
+        let of_definition = if kind == K::VARIABLE { K::VARIABLE_DEFINITION } else { K::FRAGMENT_DEFINITION };
+        for n in under.descendants().filter(|n| n.kind() == kind) {
+            let defined = n.parent().is_some_and(|p| p.kind() == of_definition);
+            if cst::name_of(&n).as_deref() == Some(&name) && (declaration || !defined) {
+                let range = Range::new(
+                    index.position(n.text_range().start().into()),
+                    index.position(n.text_range().end().into()),
+                );
+                out.push(Location { uri: uri.clone(), range });
+            }
+        }
+    };
+    match node.kind() {
+        K::VARIABLE => {
+            if let Some(op) = cst::definition_of(&node) {
+                collect(path, text, &op, K::VARIABLE);
+            }
+        }
+        K::FRAGMENT_NAME => {
+            collect(path, text, &root, K::FRAGMENT_NAME);
+            for other in ws.files().into_iter().filter(|p| p != path) {
+                if let Some(text) = ws.text_of(&other) {
+                    collect(&other, &text, &cst::tree(&text), K::FRAGMENT_NAME);
+                }
+            }
+        }
+        _ => {}
+    }
+    out
 }

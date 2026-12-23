@@ -77,3 +77,31 @@ fn definitions() {
     assert!(navigate::definition(&ws, &path, &text, offset).is_none());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn references() {
+    let dir = std::env::temp_dir().join(format!("gqlls-references-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.gql"), "query A { order(id: 1) { ...F } }\n{ x { ...Fields } }\n").unwrap();
+    let ws = workspace("roots", Some(dir.clone()));
+    let path = dir.join("q.graphql");
+    let find = |text: &str, declaration: bool| -> Vec<(String, u32, u32)> {
+        let (text, offset) = split(text);
+        navigate::references(&ws, &path, &text, offset, declaration)
+            .into_iter()
+            .map(|l| (l.uri.as_str().rsplit('/').next().unwrap().to_string(), l.range.start.line, l.range.start.character))
+            .collect()
+    };
+    let at = |f: &str, l: u32, c: u32| (f.to_string(), l, c);
+    // a fragment: in the file, then in the others; from its definition or from a use of it
+    let text = "fragment F| on Order { id }\n{ order(id: 1) { ...F } }";
+    assert_eq!(find(text, true), vec![at("q.graphql", 0, 9), at("q.graphql", 1, 20), at("a.gql", 0, 28)]);
+    let text = "fragment F on Order { id }\n{ order(id: 1) { ...F| } }";
+    assert_eq!(find(text, false), vec![at("q.graphql", 1, 20), at("a.gql", 0, 28)]);
+    // a variable: of its operation alone
+    let text = "query Q($i|d: ID!) { order(id: $id) { id } }\nquery R($id: ID!) { order(id: $id) { id } }";
+    assert_eq!(find(text, true), vec![at("q.graphql", 0, 8), at("q.graphql", 0, 30)]);
+    // a field has none
+    assert!(find("{ ord|ers { id } }", true).is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
