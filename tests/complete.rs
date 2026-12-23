@@ -182,3 +182,25 @@ fn snippets_of_fields() {
     assert_eq!(insert("query { country(code: \"CZ\") { cont| { name } } }", "continent"), None);
     assert_eq!(insert("{ coun|(code: \"CZ\") { name } }", "country"), None);
 }
+
+#[test]
+fn all_the_fields_at_once() {
+    let ws = workspace("countries", None);
+    let all = |text: &str| {
+        let offset = text.find('|').unwrap();
+        let text = text.replacen('|', "", 1);
+        let items = complete::at(&ws, Path::new("/nowhere/q.graphql"), &text, offset);
+        items.into_iter().next().filter(|i| i.label.starts_with("all fields")).map(|i| (i.label, i.insert_text.unwrap()))
+    };
+    // the first of the list, a field a line, those there not again
+    let (label, text) = all("{\n  country(code: \"CZ\") {\n    name\n    |\n  }\n}").unwrap();
+    assert_eq!(label, "all fields of Country");
+    assert!(text.starts_with("awsRegion\n    capital\n    code\n"), "{text}");
+    assert!(!text.split_whitespace().any(|w| w == "name" || w == "continent"), "{text}");
+    // on the line of the brace: on one line; a name typed is no field yet
+    assert_eq!(all("{ continent(code: \"EU\") { | } }").unwrap().1, "code name");
+    assert_eq!(all("{ continent(code: \"EU\") { name| } }").unwrap().1, "code name");
+    // one left, or no field of values: none
+    assert!(all("{ continent(code: \"EU\") { name | } }").is_none());
+    assert!(all("{ | }").is_none());
+}

@@ -10,9 +10,15 @@ fn schema() -> apollo_compiler::validation::Valid<apollo_compiler::Schema> {
 
 /// The text after the edits of a type at the "|" of text
 fn apply(text: &str, ty: &str, mode: &str) -> Result<String, String> {
+    chosen(text, ty, mode, &[])
+}
+
+/// The same with fields of the type chosen
+fn chosen(text: &str, ty: &str, mode: &str, fields: &[&str]) -> Result<String, String> {
+    let fields: Vec<String> = fields.iter().map(|f| f.to_string()).collect();
     let offset = text.find('|').unwrap();
     let mut out = text.replacen('|', "", 1);
-    let edits = type_edit(&schema(), &out, offset, ty, mode)?;
+    let edits = type_edit(&schema(), &out, offset, ty, mode, &fields)?;
     for e in edits.edits {
         out.replace_range(e.from..e.to, &e.text);
     }
@@ -58,4 +64,31 @@ fn a_query() {
     // a name taken
     let out = apply("query Country { x }\n|", "Country", "query").unwrap();
     assert!(out.contains("query Country2($code: ID!)"), "{out}");
+}
+
+#[test]
+fn fields_chosen() {
+    let text = "query Q {\n  country(code: \"CZ\") {\n    name\n    |\n  }\n}\n";
+    // those chosen alone, one there not again, an object with its fields of values
+    let out = chosen(text, "Country", "fields", &["name", "capital", "continent"]).unwrap();
+    assert!(out.contains("    name\n    capital\n    continent {\n      code\n      name\n    }\n  }\n}\n"), "{out}");
+    let out = chosen("|", "Country", "fragment", &["capital"]).unwrap();
+    assert_eq!(out, "fragment CountryFields on Country {\n  capital\n}\n");
+    let out = chosen("|", "Country", "query", &["capital", "continent"]).unwrap();
+    assert!(out.contains("{\n    capital\n    continent {\n      code\n      name\n    }\n  }\n}"), "{out}");
+    // a field of the root with a required argument
+    let out = chosen("{\n  |\n}\n", "Query", "fields", &["continent"]).unwrap();
+    assert!(out.starts_with("{\n  continent(code: ) {\n    code\n    name\n  }\n}"), "{out}");
+    assert!(chosen(text, "Country", "fields", &["nothing"]).is_err());
+}
+
+#[test]
+fn the_type_of_the_selection() {
+    let at = |t: &str| gqlls::typeedit::type_at(&schema(), &t.replacen('|', "", 1), t.find('|').unwrap());
+    assert_eq!(at("query Q($c: ID!) {\n  country(code: $c) {\n|  }\n}").as_deref(), Some("Country"));
+    assert_eq!(at("{ country(code: 1) { continent { | } } }").as_deref(), Some("Continent"));
+    assert_eq!(at("query Q {\n| x }").as_deref(), Some("Query"));
+    assert_eq!(at("fragment F on Language {\n  |\n}").as_deref(), Some("Language"));
+    assert_eq!(at("|{ x }"), None);
+    assert_eq!(at("# a\n|\n"), None);
 }

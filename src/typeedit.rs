@@ -1,4 +1,4 @@
-//! gqlls/typeEdit { text, offset, type, mode }: a type of the schema put into a file of queries,
+//! gqlls/typeEdit { text, offset, type, mode, fields? }: a type of the schema put into a file of queries,
 //! the text of the client and a byte offset in it, as the window of the schema of bluerig asks:
 //!
 //!   fields     its fields of values at the cursor, in the selection there; in one of another
@@ -8,8 +8,14 @@
 //!   query      an operation at the end of the file: the root field that gives the type, its
 //!              required arguments as variables, defined and in a block of variables
 //!
+//! fields: the names of the fields to be taken in place of its fields of values; one of an object
+//! comes with the fields of values of that in braces, one with required arguments with their names.
+//!
 //! The answer: { "edits": [ { "from", "to", "text" } ] }, byte offsets of the text given, the last
 //! first, to be applied in their order; an error is a message for the user.
+//!
+//! gqlls/typeAt { text, offset }: { "type" }, the type the selection at the offset is of, null out
+//! of every selection.
 
 use crate::cst::{self, K};
 use apollo_compiler::Schema;
@@ -19,6 +25,7 @@ use serde::Serialize;
 use std::collections::HashSet;
 
 pub const TYPE_EDIT: &str = "gqlls/typeEdit";
+pub const TYPE_AT: &str = "gqlls/typeAt";
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Edit {
@@ -43,7 +50,7 @@ pub struct Edits {
 }
 
 /// The fields of a type that are values, with no argument to be given
-fn value_fields(schema: &Schema, ty: &str) -> Vec<String> {
+pub fn value_fields(schema: &Schema, ty: &str) -> Vec<String> {
     let fields = match schema.types.get(ty) {
         Some(ExtendedType::Object(o)) => &o.fields,
         Some(ExtendedType::Interface(i)) => &i.fields,
@@ -60,6 +67,37 @@ fn value_fields(schema: &Schema, ty: &str) -> Vec<String> {
         .map(|f| f.name.to_string())
         .collect();
     if out.is_empty() { vec!["__typename".to_string()] } else { out }
+}
+
+/// The lines of the fields of a type to be put into a selection but those in `there`: its fields
+/// of values, or those chosen by name, one of an object with the fields of values of that
+fn field_lines(schema: &Schema, ty: &str, chosen: &[String], there: &HashSet<String>) -> Result<Vec<String>, String> {
+    if chosen.is_empty() {
+        return Ok(value_fields(schema, ty).into_iter().filter(|f| !there.contains(f)).collect());
+    }
+    let mut out = Vec::new();
+    for name in chosen.iter().filter(|f| !there.contains(*f)) {
+        let field = schema.type_field(ty, name).map_err(|_| format!("No field {name} in {ty}"))?;
+        let args: Vec<String> = field
+            .arguments
+            .iter()
+            .filter(|a| a.ty.is_non_null() && a.default_value.is_none())
+            .map(|a| format!("{}: ", a.name))
+            .collect();
+        let head = if args.is_empty() { name.clone() } else { format!("{name}({})", args.join(", ")) };
+        let of = field.ty.inner_named_type().as_str();
+        if matches!(
+            schema.types.get(of),
+            Some(ExtendedType::Object(_) | ExtendedType::Interface(_) | ExtendedType::Union(_))
+        ) {
+            out.push(format!("{head} {{"));
+            out.extend(value_fields(schema, of).iter().map(|f| format!("  {f}")));
+            out.push("}".to_string());
+        } else {
+            out.push(head);
+        }
+    }
+    Ok(out)
 }
 
 /// The indent of the line of an offset, and whether only blanks stand before it on its line
@@ -87,20 +125,25 @@ fn selection_at(schema: &Schema, text: &str, offset: usize) -> Option<(apollo_pa
     let root = cst::tree(text);
     let place = cst::place(&root, text, offset);
     let before = place.before?;
-    let set = cst::container(&before, offset).filter(|c| c.kind() == K::SELECTION_SET)?;
+    let set = cst::container(&before, offset)
+        .filter(|c| c.kind() == K::SELECTION_SET && usize::from(c.text_range().start()) < offset)?;
     let ty = cst::selection_type(schema, &set)?;
     Some((set, ty))
 }
 
-fn fields_edit(schema: &Schema, text: &str, offset: usize, ty: &str) -> Result<Edits, String> {
+/// The type the selection at a byte offset is of
+pub fn type_at(schema: &Schema, text: &str, offset: usize) -> Option<String> {
+    selection_at(schema, text, offset.min(text.len())).map(|(_, ty)| ty)
+}
+
+fn fields_edit(schema: &Schema, text: &str, offset: usize, ty: &str, chosen: &[String]) -> Result<Edits, String> {
     let (set, sel) =
         selection_at(schema, text, offset).ok_or("Put the cursor of the file in a selection of fields")?;
-    let mut fields = value_fields(schema, ty);
     if sel == ty || schema.is_subtype(ty, &sel) {
         // those there already not again
         let there: HashSet<String> =
             set.children().filter(|c| c.kind() == K::FIELD).filter_map(|f| cst::name_of(&f)).collect();
-        fields.retain(|f| !there.contains(f));
+        let fields = field_lines(schema, ty, chosen, &there)?;
         if fields.is_empty() {
             return Err(format!("The fields of {ty} are there already"));
         }
@@ -109,6 +152,7 @@ fn fields_edit(schema: &Schema, text: &str, offset: usize, ty: &str) -> Result<E
     if cst::applies(schema, ty, &sel) {
         let (indent, _) = line_at(text, offset);
         let s = step(&indent);
+        let fields = field_lines(schema, ty, chosen, &HashSet::new())?;
         let mut lines = vec![format!("... on {ty} {{")];
         lines.extend(fields.iter().map(|f| format!("{s}{f}")));
         lines.push("}".to_string());
@@ -139,10 +183,10 @@ fn at_end(text: &str, block: &str) -> Edit {
     Edit { from: trimmed.len(), to: text.len(), text: format!("{sep}{block}\n") }
 }
 
-fn fragment_edit(schema: &Schema, text: &str, offset: usize, ty: &str) -> Result<Edits, String> {
+fn fragment_edit(schema: &Schema, text: &str, offset: usize, ty: &str, chosen: &[String]) -> Result<Edits, String> {
     let taken = names(text, K::FRAGMENT_DEFINITION);
     let name = crate::newvar::unique(&format!("{ty}Fields"), &taken);
-    let fields = value_fields(schema, ty);
+    let fields = field_lines(schema, ty, chosen, &HashSet::new())?;
     let block = format!("fragment {name} on {ty} {{\n  {}\n}}", fields.join("\n  "));
     let mut edits = vec![at_end(text, &block)];
     // the spread at the cursor, where it may be
@@ -154,7 +198,7 @@ fn fragment_edit(schema: &Schema, text: &str, offset: usize, ty: &str) -> Result
     Ok(Edits { edits, variables: None })
 }
 
-fn query_edit(schema: &Schema, text: &str, ty: &str) -> Result<Edits, String> {
+fn query_edit(schema: &Schema, text: &str, ty: &str, chosen: &[String]) -> Result<Edits, String> {
     // the root field of queries that gives the type: one of it before a list of it
     let root = schema
         .root_operation(ast::OperationType::Query)
@@ -176,7 +220,7 @@ fn query_edit(schema: &Schema, text: &str, ty: &str) -> Result<Edits, String> {
     }
     let defs = if defs.is_empty() { String::new() } else { format!("({})", defs.join(", ")) };
     let args = if args.is_empty() { String::new() } else { format!("({})", args.join(", ")) };
-    let fields = value_fields(schema, ty);
+    let fields = field_lines(schema, ty, chosen, &HashSet::new())?;
     let mut block = format!(
         "query {op}{defs} {{\n  {}{args} {{\n    {}\n  }}\n}}",
         field.name,
@@ -194,16 +238,24 @@ fn query_edit(schema: &Schema, text: &str, ty: &str) -> Result<Edits, String> {
     Ok(Edits { edits: vec![at_end(text, &block)], variables })
 }
 
-/// The edits of a type put into a text, by mode
-pub fn type_edit(schema: &Schema, text: &str, offset: usize, ty: &str, mode: &str) -> Result<Edits, String> {
+/// The edits of a type put into a text, by mode; `chosen`: its fields by name, empty for those of
+/// values
+pub fn type_edit(
+    schema: &Schema,
+    text: &str,
+    offset: usize,
+    ty: &str,
+    mode: &str,
+    chosen: &[String],
+) -> Result<Edits, String> {
     let offset = offset.min(text.len());
     if !schema.types.contains_key(ty) {
         return Err(format!("No type {ty} in the schema"));
     }
     let mut edits = match mode {
-        "fields" => fields_edit(schema, text, offset, ty)?,
-        "fragment" => fragment_edit(schema, text, offset, ty)?,
-        "query" => query_edit(schema, text, ty)?,
+        "fields" => fields_edit(schema, text, offset, ty, chosen)?,
+        "fragment" => fragment_edit(schema, text, offset, ty, chosen)?,
+        "query" => query_edit(schema, text, ty, chosen)?,
         _ => return Err(format!("No mode {mode}")),
     };
     // the last first, so that each applies to the text the ones before left

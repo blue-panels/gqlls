@@ -14,7 +14,7 @@
 //! A file of the schema changed, as workspace/didChangeWatchedFiles tells, is read again too.
 //!
 //! Requests of gqlls: gqlls/operation and gqlls/variables (operation.rs), gqlls/typeEdit
-//! (typeedit.rs).
+//! and gqlls/typeAt (typeedit.rs).
 
 use crate::diagnostics;
 use crate::workspace::{Workspace, uri_path};
@@ -246,7 +246,15 @@ impl Server {
                             let offset = req.params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
                             let result = match self.ws.schema.as_ref() {
                                 None => Err("No schema: GraphQL > Update schema...".to_string()),
-                                Some(schema) => crate::typeedit::type_edit(schema, get("text"), offset, get("type"), get("mode")),
+                                Some(schema) => {
+                                    let chosen: Vec<String> = req
+                                        .params
+                                        .get("fields")
+                                        .and_then(Value::as_array)
+                                        .map(|f| f.iter().filter_map(Value::as_str).map(String::from).collect())
+                                        .unwrap_or_default();
+                                    crate::typeedit::type_edit(schema, get("text"), offset, get("type"), get("mode"), &chosen)
+                                }
                             };
                             match result {
                                 Ok(edits) => lsp_server::Response::new_ok(req.id, edits),
@@ -256,6 +264,12 @@ impl Server {
                                     message,
                                 ),
                             }
+                        }
+                        crate::typeedit::TYPE_AT => {
+                            let text = req.params.get("text").and_then(Value::as_str).unwrap_or("");
+                            let offset = req.params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let ty = self.ws.schema.as_ref().and_then(|s| crate::typeedit::type_at(s, text, offset));
+                            lsp_server::Response::new_ok(req.id, serde_json::json!({ "type": ty }))
                         }
                         crate::operation::VARIABLES => {
                             let json = req.params.get("variables").and_then(Value::as_str).unwrap_or("");

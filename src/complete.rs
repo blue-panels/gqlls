@@ -3,7 +3,8 @@
 //! The place is told by the token before the cursor, or before the name being typed, and by the
 //! brackets still open around it:
 //!
-//!   in a selection set           the fields of its type, `__typename`
+//!   in a selection set           all its fields of values not there at once, the fields of its
+//!                                type, `__typename`
 //!   after `...`                  the fragments that may be spread there, `on`
 //!   after `on`                   the types a fragment may be on
 //!   in the arguments of a field  its arguments not given yet; after `:`, values of the type
@@ -105,6 +106,32 @@ fn fields(schema: &Schema, ty: &str, bracket_after: bool, indent: &str) -> Vec<C
     }
     out.push(item("__typename", CompletionItemKind::FIELD, Some("String!".to_string()), None));
     out
+}
+
+/// Every field of values of a type not selected in the set yet, as one choice, the first of the
+/// list; None when one or none is left.  Each on a line at `indent`, on one line after other text
+fn all_fields(schema: &Schema, set: &SyntaxNode, ty: &str, own_line: bool, indent: &str, typed: Option<usize>) -> Option<CompletionItem> {
+    // the name being typed is no field yet
+    let there: HashSet<String> = set
+        .children()
+        .filter(|c| c.kind() == K::FIELD && typed != Some(usize::from(c.text_range().start())))
+        .filter_map(|f| cst::name_of(&f))
+        .collect();
+    let left: Vec<String> =
+        crate::typeedit::value_fields(schema, ty).into_iter().filter(|f| !there.contains(f)).collect();
+    if left.len() < 2 {
+        return None;
+    }
+    let sep = if own_line { format!("\n{indent}") } else { " ".to_string() };
+    Some(CompletionItem {
+        label: format!("all fields of {ty}"),
+        kind: Some(CompletionItemKind::SNIPPET),
+        detail: Some(format!("{} fields", left.len())),
+        insert_text: Some(left.join(&sep)),
+        filter_text: Some("all".to_string()),
+        sort_text: Some("!all".to_string()),
+        ..CompletionItem::default()
+    })
 }
 
 /// The names given already in a node of arguments or of an object value
@@ -529,7 +556,14 @@ pub fn at(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Vec<Complet
             // the indent of the line of the cursor, for the braces of a field of fields
             let bol = text[..offset.min(text.len())].rfind('\n').map(|i| i + 1).unwrap_or(0);
             let indent: String = text[bol..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
-            cst::selection_type(schema, &c).map(|t| fields(schema, &t, bracket_after, &indent)).unwrap_or_default()
+            let start = place.typed.as_ref().map(|(start, _)| *start);
+            let own_line = text[bol..start.unwrap_or(offset)].trim().is_empty();
+            cst::selection_type(schema, &c)
+                .map(|t| {
+                    let all = if bracket_after { None } else { all_fields(schema, &c, &t, own_line, &indent, start) };
+                    all.into_iter().chain(fields(schema, &t, bracket_after, &indent)).collect()
+                })
+                .unwrap_or_default()
         }
         Some(c) if c.kind() == K::ARGUMENTS => arguments(schema, &c),
         Some(c) if c.kind() == K::OBJECT_VALUE => input_fields(schema, &c),
