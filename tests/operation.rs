@@ -167,3 +167,24 @@ fn variables_completion() {
     // nothing yet: the object
     assert_eq!(var_labels(op, "|"), vec![("{}".to_string(), "{}".to_string())]);
 }
+
+#[test]
+fn the_variables_missing() {
+    let path = format!("{}/tests/fixtures/countries.json", env!("CARGO_MANIFEST_DIR"));
+    let schema = gqlls::introspection::read(&std::fs::read_to_string(&path).unwrap(), &path).unwrap();
+    let fill = |text: &str, json: &str| {
+        gqlls::operation::fill(&schema, &text.replacen('|', "", 1), text.find('|').unwrap(), json)
+    };
+    let q = "query A($code: ID!, $n: Int!, $o: Int, $d: Int! = 1) {\n  x|\n}";
+    // the required alone: an optional one, or one with a default, may be left out
+    assert_eq!(fill(q, "").as_deref(), Some("{ \"code\": \"\", \"n\": 0 }"));
+    assert_eq!(fill(q, "{}").as_deref(), Some("{ \"code\": \"\", \"n\": 0 }"));
+    // what is there stays as it is
+    assert_eq!(fill(q, "{\"code\":\"JP\"}").as_deref(), Some("{\"code\":\"JP\", \"n\": 0}"));
+    assert_eq!(fill(q, "{\n  \"n\": 3\n}").as_deref(), Some("{\n  \"n\": 3,\n  \"code\": \"\"\n}"));
+    assert_eq!(fill(q, "{\"code\": \"\", \"n\": 1}"), None);
+    // no JSON, or the definitions being written
+    assert_eq!(fill(q, "{\"code\": "), None);
+    assert_eq!(fill("query A($co|: ID!) { x }", ""), None);
+    assert_eq!(fill("query A { x| }", ""), None);
+}

@@ -13,7 +13,8 @@
 //!
 //! A file of the schema changed, as workspace/didChangeWatchedFiles tells, is read again too.
 //!
-//! Requests of gqlls: gqlls/operation and gqlls/variables (operation.rs), gqlls/typeEdit
+//! Requests of gqlls: gqlls/operation, gqlls/variables and gqlls/variablesFill
+//! (operation.rs), gqlls/typeEdit
 //! and gqlls/typeAt (typeedit.rs).
 
 use crate::diagnostics;
@@ -270,6 +271,14 @@ impl Server {
                             let offset = req.params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
                             let ty = self.ws.schema.as_ref().and_then(|s| crate::typeedit::type_at(s, text, offset));
                             lsp_server::Response::new_ok(req.id, serde_json::json!({ "type": ty }))
+                        }
+                        crate::operation::VARIABLES_FILL => {
+                            let get = |k: &str| req.params.get(k).and_then(Value::as_str).unwrap_or("");
+                            let offset = req.params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let json = self.ws.schema.as_ref().and_then(|s| {
+                                crate::operation::fill(s, get("text"), offset, get("variables"))
+                            });
+                            lsp_server::Response::new_ok(req.id, serde_json::json!({ "variables": json }))
                         }
                         crate::operation::VARIABLES => {
                             let json = req.params.get("variables").and_then(Value::as_str).unwrap_or("");

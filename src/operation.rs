@@ -18,6 +18,10 @@
 //! byte offset of the JSON of the variables of the operation under the cursor: the names of its
 //! variables, the fields of input objects, the values of enums, true, false and null, by the
 //! types the operation gives them.
+//!
+//! gqlls/variablesFill { text, offset, variables }: { "variables" }, the JSON of the variables of
+//! the operation at the byte offset with an empty value for each required one it has not; null
+//! when none is missing, when the JSON does not read, or while the definitions are being written.
 
 use crate::cst::{self, K};
 use crate::text::LineIndex;
@@ -34,6 +38,7 @@ use std::path::{Path, PathBuf};
 
 pub const OPERATION: &str = "gqlls/operation";
 pub const VARIABLES: &str = "gqlls/variables";
+pub const VARIABLES_FILL: &str = "gqlls/variablesFill";
 
 #[derive(Serialize, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -125,6 +130,47 @@ fn skeleton(op: &SyntaxNode) -> Map<String, Value> {
         out.insert(name, default);
     }
     out
+}
+
+/// The JSON of the variables of the operation at an offset with those missing that it must have,
+/// each with an empty value of its type; what is there stays as it is written
+pub fn fill(schema: &Schema, text: &str, offset: usize, json: &str) -> Option<String> {
+    let root = cst::tree(text);
+    let op = find_operation(&root, offset, None).ok()?;
+    let defs = op.children().find(|c| c.kind() == K::VARIABLE_DEFINITIONS)?;
+    let range = defs.text_range();
+    if usize::from(range.start()) < offset && offset < usize::from(range.end()) {
+        return None;
+    }
+    let trimmed = json.trim_end();
+    let there: Map<String, Value> =
+        if trimmed.trim_start().is_empty() { Map::new() } else { serde_json::from_str(trimmed).ok()? };
+    let mut missing = Vec::new();
+    for d in defs.children().filter(|d| d.kind() == K::VARIABLE_DEFINITION) {
+        let name = d.children().find(|c| c.kind() == K::VARIABLE).and_then(|v| cst::name_of(&v));
+        let (Some(name), Some(ty)) = (name, cst::written_type(&d)) else { continue };
+        let default = d.children().any(|c| c.kind() == K::DEFAULT_VALUE);
+        if ty.is_non_null() && !default && !there.contains_key(&name) {
+            missing.push(format!("\"{name}\": {}", crate::newvar::blank(schema, &ty)));
+        }
+    }
+    if missing.is_empty() {
+        return None;
+    }
+    if there.is_empty() {
+        return Some(format!("{{ {} }}", missing.join(", ")));
+    }
+    // after the last value: on its line, or each on a line as that is
+    let body = trimmed.strip_suffix('}')?;
+    let kept = body.trim_end();
+    let sep = if body[kept.len()..].contains('\n') {
+        let last = kept.rsplit('\n').next().unwrap_or("");
+        let indent: String = last.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        format!(",\n{indent}")
+    } else {
+        ", ".to_string()
+    };
+    Some(format!("{kept}{sep}{}{}}}", missing.join(&sep), &body[kept.len()..]))
 }
 
 /// The JSON of a constant GraphQL value under a node, when it is one
