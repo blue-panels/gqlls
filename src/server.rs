@@ -269,7 +269,9 @@ impl Server {
                                         .and_then(Value::as_array)
                                         .map(|f| f.iter().filter_map(Value::as_str).map(String::from).collect())
                                         .unwrap_or_default();
-                                    crate::typeedit::type_edit(schema, get("text"), offset, get("type"), get("mode"), &chosen)
+                                    let root_field =
+                                        Some((get("root"), get("field"))).filter(|(r, f)| !r.is_empty() && !f.is_empty());
+                                    crate::typeedit::type_edit(schema, get("text"), offset, get("type"), get("mode"), &chosen, root_field)
                                 }
                             };
                             match result {

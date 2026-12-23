@@ -1,4 +1,4 @@
-//! gqlls/typeEdit { text, offset, type, mode, fields? }: a type of the schema put into a file of queries,
+//! gqlls/typeEdit { text, offset, type, mode, fields?, root?, field? }: a type of the schema put into a file of queries,
 //! the text of the client and a byte offset in it, as the window of the schema of bluerig asks:
 //!
 //!   fields     its fields of values at the cursor, in the selection there; in one of another
@@ -7,6 +7,9 @@
 //!              the cursor when a selection there may have it
 //!   query      an operation at the end of the file: the root field that gives the type, its
 //!              required arguments as variables, defined and in a block of variables
+//!
+//! root, field: for query, the root type and its field the operation is to be of, all its arguments
+//! as variables; a mutation of the root of mutations.
 //!
 //! fields: the names of the fields to be taken in place of its fields of values; one of an object
 //! comes with the fields of values of that in braces, one with required arguments with their names.
@@ -198,34 +201,77 @@ fn fragment_edit(schema: &Schema, text: &str, offset: usize, ty: &str, chosen: &
     Ok(Edits { edits, variables: None })
 }
 
-fn query_edit(schema: &Schema, text: &str, ty: &str, chosen: &[String]) -> Result<Edits, String> {
-    // the root field of queries that gives the type: one of it before a list of it
-    let root = schema
-        .root_operation(ast::OperationType::Query)
-        .and_then(|r| schema.get_object(r.as_str()))
-        .ok_or("The schema has no queries")?;
-    let mut candidates: Vec<&ast::FieldDefinition> =
-        root.fields.values().map(|f| &***f).filter(|f| f.ty.inner_named_type() == ty).collect();
-    candidates.sort_by_key(|f| (f.ty.is_list(), f.arguments.len()));
-    let field = candidates.first().ok_or_else(|| format!("No query gives {ty}"))?;
-    let op = crate::newvar::unique(ty, &names(text, K::OPERATION_DEFINITION));
+/// An operation of a root field: `root` and the name of the field, or, with none given, the field
+/// of queries that gives the type.  A field chosen has all its arguments as variables, those not
+/// required to be left out; else the required alone
+fn query_edit(
+    schema: &Schema,
+    text: &str,
+    ty: &str,
+    chosen: &[String],
+    root_field: Option<(&str, &str)>,
+) -> Result<Edits, String> {
+    let mut kind = "query";
+    let field: &ast::FieldDefinition = match root_field {
+        Some((root, name)) => {
+            kind = [
+                (ast::OperationType::Query, "query"),
+                (ast::OperationType::Mutation, "mutation"),
+                (ast::OperationType::Subscription, "subscription"),
+            ]
+            .into_iter()
+            .find(|(op, _)| schema.root_operation(*op).is_some_and(|r| r.as_str() == root))
+            .map(|(_, word)| word)
+            .ok_or_else(|| format!("{root} is no root type"))?;
+            schema.type_field(root, name).map_err(|_| format!("No field {name} in {root}"))?
+        }
+        None => {
+            // one of it before a list of it
+            let root = schema
+                .root_operation(ast::OperationType::Query)
+                .and_then(|r| schema.get_object(r.as_str()))
+                .ok_or("The schema has no queries")?;
+            let mut candidates: Vec<&ast::FieldDefinition> =
+                root.fields.values().map(|f| &***f).filter(|f| f.ty.inner_named_type() == ty).collect();
+            candidates.sort_by_key(|f| (f.ty.is_list(), f.arguments.len()));
+            candidates.first().copied().ok_or_else(|| format!("No query gives {ty}"))?
+        }
+    };
+    let name = match root_field {
+        Some((_, name)) => name[..1].to_uppercase() + &name[1..],
+        None => ty.to_string(),
+    };
+    let op = crate::newvar::unique(&name, &names(text, K::OPERATION_DEFINITION));
     let mut defs = Vec::new();
     let mut args = Vec::new();
     let mut keys = Vec::new();
-    for a in field.arguments.iter().filter(|a| a.ty.is_non_null() && a.default_value.is_none()) {
+    for a in &field.arguments {
         let var = a.name.to_string();
-        defs.push(format!("${var}: {}", a.ty));
+        let required = a.ty.is_non_null() && a.default_value.is_none();
+        if required {
+            defs.push(format!("${var}: {}", a.ty));
+            keys.push(format!("\"{var}\": {}", crate::newvar::blank(schema, &a.ty)));
+        } else if root_field.is_some() {
+            // one with a default may be left out: its variable too
+            let ty = a.ty.to_string();
+            defs.push(format!("${var}: {}", ty.strip_suffix('!').unwrap_or(&ty)));
+        } else {
+            continue;
+        }
         args.push(format!("{}: ${var}", a.name));
-        keys.push(format!("\"{var}\": {}", crate::newvar::blank(schema, &a.ty)));
     }
     let defs = if defs.is_empty() { String::new() } else { format!("({})", defs.join(", ")) };
     let args = if args.is_empty() { String::new() } else { format!("({})", args.join(", ")) };
-    let fields = field_lines(schema, ty, chosen, &HashSet::new())?;
-    let mut block = format!(
-        "query {op}{defs} {{\n  {}{args} {{\n    {}\n  }}\n}}",
-        field.name,
-        fields.join("\n    ")
-    );
+    let of = field.ty.inner_named_type().as_str();
+    let body = match schema.types.get(of) {
+        Some(ExtendedType::Scalar(_) | ExtendedType::Enum(_)) => String::new(),
+        // the fields chosen are of the type given: another field of the root has its own
+        _ => {
+            let chosen = if of == ty { chosen } else { &[] };
+            format!(" {{\n    {}\n  }}", field_lines(schema, of, chosen, &HashSet::new())?.join("\n    "))
+        }
+    };
+    let mut block = format!("{kind} {op}{defs} {{\n  {}{args}{body}\n}}", field.name);
     let mut variables = None;
     if !keys.is_empty() {
         let json = format!("{{ {} }}", keys.join(", "));
@@ -239,7 +285,7 @@ fn query_edit(schema: &Schema, text: &str, ty: &str, chosen: &[String]) -> Resul
 }
 
 /// The edits of a type put into a text, by mode; `chosen`: its fields by name, empty for those of
-/// values
+/// values; `root_field`: for a query, the root type and its field the operation is to be of
 pub fn type_edit(
     schema: &Schema,
     text: &str,
@@ -247,6 +293,7 @@ pub fn type_edit(
     ty: &str,
     mode: &str,
     chosen: &[String],
+    root_field: Option<(&str, &str)>,
 ) -> Result<Edits, String> {
     let offset = offset.min(text.len());
     if !schema.types.contains_key(ty) {
@@ -255,7 +302,7 @@ pub fn type_edit(
     let mut edits = match mode {
         "fields" => fields_edit(schema, text, offset, ty, chosen)?,
         "fragment" => fragment_edit(schema, text, offset, ty, chosen)?,
-        "query" => query_edit(schema, text, ty, chosen)?,
+        "query" => query_edit(schema, text, ty, chosen, root_field)?,
         _ => return Err(format!("No mode {mode}")),
     };
     // the last first, so that each applies to the text the ones before left

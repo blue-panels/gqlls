@@ -18,7 +18,7 @@ fn chosen(text: &str, ty: &str, mode: &str, fields: &[&str]) -> Result<String, S
     let fields: Vec<String> = fields.iter().map(|f| f.to_string()).collect();
     let offset = text.find('|').unwrap();
     let mut out = text.replacen('|', "", 1);
-    let edits = type_edit(&schema(), &out, offset, ty, mode, &fields)?;
+    let edits = type_edit(&schema(), &out, offset, ty, mode, &fields, None)?;
     for e in edits.edits {
         out.replace_range(e.from..e.to, &e.text);
     }
@@ -91,4 +91,40 @@ fn the_type_of_the_selection() {
     assert_eq!(at("fragment F on Language {\n  |\n}").as_deref(), Some("Language"));
     assert_eq!(at("|{ x }"), None);
     assert_eq!(at("# a\n|\n"), None);
+}
+
+/// The operation of a root field, put into an empty file
+fn of_field(schema: &apollo_compiler::Schema, root: &str, field: &str, ty: &str, fields: &[&str]) -> Result<String, String> {
+    let fields: Vec<String> = fields.iter().map(|f| f.to_string()).collect();
+    let edits = type_edit(schema, "", 0, ty, "query", &fields, Some((root, field)))?;
+    Ok(edits.edits.into_iter().next().unwrap().text)
+}
+
+#[test]
+fn a_query_of_a_field() {
+    let s = schema();
+    // the field itself, not the first that gives its type; an argument that may be left out too
+    assert_eq!(
+        of_field(&s, "Query", "continents", "Continent", &[]).unwrap(),
+        "query Continents($filter: ContinentFilterInput) {\n  continents(filter: $filter) {\n    code\n    name\n  }\n}\n"
+    );
+    let out = of_field(&s, "Query", "countries", "Country", &["capital", "continent"]).unwrap();
+    assert!(out.contains("  countries(filter: $filter) {\n    capital\n    continent {\n      code\n      name\n    }\n  }\n"), "{out}");
+    let out = of_field(&s, "Query", "country", "Country", &["capital"]).unwrap();
+    assert!(out.starts_with("query Country($code: ID!) {\n  country(code: $code) {\n    capital\n  }\n}\n# @variables"), "{out}");
+    // fields chosen of another type are not its own
+    let out = of_field(&s, "Query", "continents", "Country", &["capital"]).unwrap();
+    assert!(out.contains("    code\n    name\n"), "{out}");
+    assert!(of_field(&s, "Country", "continent", "Continent", &[]).is_err());
+    assert!(of_field(&s, "Query", "nothing", "Country", &[]).is_err());
+
+    let sdl = "type Query { count(all: Boolean! = true): Int! } type Mutation { add(name: String!, note: String): Int }";
+    let s = apollo_compiler::Schema::parse_and_validate(sdl, "s.graphql").unwrap();
+    // a plain value has no braces; a default may be left out
+    assert_eq!(
+        of_field(&s, "Query", "count", "Int", &[]).unwrap(),
+        "query Count($all: Boolean) {\n  count(all: $all)\n}\n"
+    );
+    let out = of_field(&s, "Mutation", "add", "Int", &[]).unwrap();
+    assert!(out.starts_with("mutation Add($name: String!, $note: String) {\n  add(name: $name, note: $note)\n}\n"), "{out}");
 }
