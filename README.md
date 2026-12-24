@@ -67,9 +67,6 @@ generates the types.
 | Outline | yes | yes | yes | in VS Code | no | no | no |
 | Formatting of queries | yes | no | as a code action | no | no | no | no |
 
-By the sources and the documentation of each, December 2026. gqlls and skaji
-need nothing when the schema is a file in the project.
-
 Beside graphql-lsp 5.0.0, the reference server, both run on the same files:
 
 | | gqlls | graphql-lsp |
