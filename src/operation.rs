@@ -239,6 +239,7 @@ pub fn operation(
     let mut done: HashSet<String> = HashSet::new();
     fn visit(
         name: &str,
+        operation: &str,
         trail: &mut Vec<String>,
         fragments: &HashMap<String, Def>,
         done: &mut HashSet<String>,
@@ -251,11 +252,11 @@ pub fn operation(
             return Err(format!("The fragments go round: {} -> {name}", trail.join(" -> ")));
         }
         let Some(f) = fragments.get(name) else {
-            return Err(format!("No fragment {name} (of {})", trail.last().map(String::as_str).unwrap_or("?")));
+            return Err(format!("No fragment {name} (of {})", trail.last().map(String::as_str).unwrap_or(operation)));
         };
         trail.push(name.to_string());
         for s in spreads(&f.node) {
-            visit(&s, trail, fragments, done, order)?;
+            visit(&s, operation, trail, fragments, done, order)?;
         }
         trail.pop();
         done.insert(name.to_string());
@@ -263,9 +264,10 @@ pub fn operation(
         Ok(())
     }
     let op_name = op.children().find(|c| c.kind() == K::NAME).map(|n| n.text().to_string());
+    let shown = op_name.as_deref().unwrap_or("the operation");
     for s in spreads(&op) {
-        let mut trail = vec![op_name.clone().unwrap_or_else(|| "the operation".to_string())];
-        visit(&s, &mut trail, &fragments, &mut done, &mut order)?;
+        // the operation is not of the trail: a fragment may have its name
+        visit(&s, shown, &mut vec![], &fragments, &mut done, &mut order)?;
     }
 
     // the query: the operation, then the fragments, each a piece of its file

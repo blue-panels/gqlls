@@ -104,7 +104,7 @@ fn fragments_missing_twice_round() {
     assert_eq!(e, "No fragment Nope (of Q)");
     let round = "query Q { orders { ...A } }\nfragment A on Order { ...B }\nfragment B on Order { ...A }";
     let e = operation::operation(&ws, &path, round, 3, None).err().unwrap();
-    assert_eq!(e, "The fragments go round: Q -> A -> B -> A");
+    assert_eq!(e, "The fragments go round: A -> B -> A");
     let d = dir("twice", &[("b.gql", "fragment A on Order { id }\n")]);
     let ws = workspace(Some(d.clone()));
     let e = operation::operation(&ws, &d.join("q.graphql"), "query Q { orders { ...A } }\nfragment A on Order { id }", 3, None)
@@ -190,4 +190,14 @@ fn the_variables_missing() {
     assert_eq!(fill(q, "{\"code\": "), None);
     assert_eq!(fill("query A($co|: ID!) { x }", ""), None);
     assert_eq!(fill("query A { x| }", ""), None);
+}
+
+#[test]
+fn a_fragment_of_the_name_of_the_operation() {
+    let d = dir("same-name", &[]);
+    let ws = workspace(Some(d.clone()));
+    let text = "query F { ...F }\nfragment F on Root { orders { id } }\n";
+    let op = operation::operation(&ws, &d.join("q.graphql"), text, 3, None).unwrap();
+    assert_eq!(op.query, "query F { ...F }\nfragment F on Root { orders { id } }");
+    let _ = std::fs::remove_dir_all(d);
 }
