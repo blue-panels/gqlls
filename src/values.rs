@@ -15,7 +15,7 @@ use apollo_compiler::ast;
 use apollo_compiler::schema::ExtendedType;
 use apollo_parser::SyntaxNode;
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const RESPONSE_VALUES: &str = "gqlls/responseValues";
 pub const FORGET_VALUES: &str = "gqlls/forgetValues";
@@ -149,7 +149,7 @@ fn walk(schema: &Schema, root: &SyntaxNode, set: &SyntaxNode, ty: &str, value: &
         }
         Value::Object(map) => {
             let mut row = Vec::new();
-            select(schema, root, set, ty, map, &mut row, rows, depth);
+            select(schema, root, set, ty, map, &mut row, rows, depth, &mut HashSet::new());
             if !row.is_empty() {
                 rows.push((ty.to_string(), row));
             }
@@ -169,6 +169,8 @@ fn select(
     row: &mut Vec<(String, Value)>,
     rows: &mut Rows,
     depth: usize,
+    // the fragments the object has had: one more time they give the same
+    seen: &mut HashSet<String>,
 ) {
     if depth > 64 {
         return;
@@ -189,7 +191,7 @@ fn select(
             }
             K::INLINE_FRAGMENT => {
                 if let Some(set) = inner(&s) {
-                    select(schema, root, &set, ty, map, row, rows, depth + 1);
+                    select(schema, root, &set, ty, map, row, rows, depth + 1, seen);
                 }
             }
             K::FRAGMENT_SPREAD => {
@@ -197,11 +199,14 @@ fn select(
                     n.children().find(|c| c.kind() == K::FRAGMENT_NAME).and_then(|n| cst::name_of(&n))
                 };
                 let name = named(&s);
+                if name.as_ref().is_none_or(|n| !seen.insert(n.clone())) {
+                    continue;
+                }
                 let fragment = root
                     .children()
                     .find(|n| n.kind() == K::FRAGMENT_DEFINITION && name.is_some() && named(n) == name);
                 if let Some(set) = fragment.as_ref().and_then(inner) {
-                    select(schema, root, &set, ty, map, row, rows, depth + 1);
+                    select(schema, root, &set, ty, map, row, rows, depth + 1, seen);
                 }
             }
             _ => {}

@@ -3,6 +3,15 @@
 
 use lsp_types::Position;
 
+/// A byte offset a client gave, on the start of a character of the text
+pub fn floor(text: &str, offset: usize) -> usize {
+    let mut offset = offset.min(text.len());
+    while !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
 /// The starts of the lines of a text, to go between offsets and positions
 pub struct LineIndex<'a> {
     text: &'a str,

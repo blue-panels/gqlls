@@ -82,18 +82,29 @@ pub fn of(text: &str) -> Vec<Range<usize>> {
     let at_line = |i: usize| i == 0 || text.as_bytes()[i - 1] == b'\n';
     // the first of its line
     let leads = |i: usize| i == 0 || text[tokens[i - 1].1.end..tokens[i].1.start].contains('\n');
-    let mut starts = vec![];
-    // the definition begun has its selection
-    let mut opened = false;
+    let brace = |i: usize, c: u8| tokens[i].0 == T::Other(c);
+    let mut starts: Vec<usize> = vec![];
+    // the braces of the definition begun: how many are open, and whether one was
+    let (mut depth, mut opened) = (0usize, false);
+    // where a query of no name may start, or the selection of the field before: a definition that
+    // closes all its braces has it, one that does not is cut there
+    let mut perhaps: Vec<usize> = vec![];
+    let mut last = 0;
     for (i, t) in tokens.iter().enumerate() {
         let next = tokens.get(i + 1).map(|n| n.0);
         let word = &text[t.1.clone()];
+        let named = next == Some(T::Name);
         let starts_here = match t.0 {
+            // after the last brace of the one before, wherever that is
+            T::Name if opened && depth == 0 && NAMED.contains(&word) => {
+                named || matches!(next, Some(T::Other(b'{' | b'(' | b'@')))
+            }
+            T::Other(b'{') if i == 0 || (opened && depth == 0) => true,
             _ if !at_line(t.1.start) => {
                 // the name on its line, then what an operation or a fragment has after it
                 let after = tokens.get(i + 2);
                 leads(i)
-                    && next == Some(T::Name)
+                    && named
                     && !leads(i + 1)
                     && match word {
                         "query" | "mutation" | "subscription" => {
@@ -104,7 +115,7 @@ pub fn of(text: &str) -> Vec<Range<usize>> {
                     }
             }
             T::Name if NAMED.contains(&word) => {
-                next == Some(T::Name)
+                named
                     || (matches!(word, "query" | "mutation" | "subscription")
                         && matches!(next, Some(T::Other(b'{' | b'(' | b'@'))))
             }
@@ -113,20 +124,34 @@ pub fn of(text: &str) -> Vec<Range<usize>> {
                 "directive" => next == Some(T::Other(b'@')),
                 _ => false,
             },
-            // the first one is that of the definition begun, and one under a field at the start of
-            // its line too is of that field
+            // the first one is that of the definition begun
             T::Other(b'{') => {
-                i == 0 || tokens[i - 1].0 == T::Other(b'}') || (opened && !at_line(tokens[i - 1].1.start))
+                if opened && !brace(i - 1, b'}') && !at_line(tokens[i - 1].1.start) {
+                    perhaps.push(i);
+                }
+                brace(i - 1, b'}')
             }
             _ => false,
         };
         if starts_here {
+            if depth != 0 {
+                starts.extend(perhaps.iter().filter(|&&p| p > last));
+            }
+            perhaps.clear();
             // its description
             let described = i > 0 && tokens[i - 1].0 == T::String && at_line(tokens[i - 1].1.start);
-            starts.push(if described { i - 1 } else { i });
-            opened = false;
+            last = if described { i - 1 } else { i };
+            starts.push(last);
+            (depth, opened) = (0, false);
         }
-        opened |= t.0 == T::Other(b'{');
+        match t.0 {
+            T::Other(b'{') => (depth, opened) = (depth + 1, true),
+            T::Other(b'}') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        starts.extend(perhaps.iter().filter(|&&p| p > last));
     }
     // what is before the first of them is a piece too
     if !tokens.is_empty() && starts.first() != Some(&0) {

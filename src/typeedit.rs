@@ -116,11 +116,30 @@ fn step(indent: &str) -> &'static str {
     if indent.contains('\t') { "\t" } else { "  " }
 }
 
-/// Lines put at the cursor: on its line when only blanks are before it, else on the next
-fn lines_at(text: &str, offset: usize, lines: &[String]) -> Edit {
+/// Where something may be put into a selection for a cursor at `offset`: not inside a field or a
+/// comment, but after it
+fn between(set: &apollo_parser::SyntaxNode, offset: usize) -> usize {
+    let inside = |r: rowan::TextRange| usize::from(r.start()) < offset && offset < usize::from(r.end());
+    let of = |r: rowan::TextRange| usize::from(r.end());
+    let comment = set
+        .children_with_tokens()
+        .chain(set.descendants_with_tokens())
+        .filter_map(|e| e.into_token())
+        .find(|t| t.kind() == K::COMMENT && (inside(t.text_range()) || of(t.text_range()) == offset));
+    let after = comment.map(|t| of(t.text_range())).unwrap_or(offset);
+    let field = set.children().map(|c| c.text_range()).find(|r| usize::from(r.start()) < after && after < of(*r));
+    field.map(of).unwrap_or(after)
+}
+
+/// Lines put into a selection at the cursor: on its line when only blanks are before it, else on
+/// the next; what is right after it goes to a line of its own
+fn lines_at(text: &str, set: &apollo_parser::SyntaxNode, offset: usize, lines: &[String]) -> Edit {
+    let offset = between(set, offset);
     let (indent, blank) = line_at(text, offset);
     let body = lines.join(&format!("\n{indent}"));
-    let text = if blank { body } else { format!("\n{indent}{body}") };
+    let after = text[offset..].chars().next().is_some_and(|c| !c.is_whitespace() && c != '}' && c != ',');
+    let after = if after { format!("\n{indent}") } else { String::new() };
+    let text = if blank { format!("{body}{after}") } else { format!("\n{indent}{body}{after}") };
     Edit { from: offset, to: offset, text }
 }
 
@@ -137,7 +156,7 @@ fn selection_at(schema: &Schema, text: &str, offset: usize) -> Option<(apollo_pa
 
 /// The type the selection at a byte offset is of
 pub fn type_at(schema: &Schema, text: &str, offset: usize) -> Option<String> {
-    selection_at(schema, text, offset.min(text.len())).map(|(_, ty)| ty)
+    selection_at(schema, text, crate::text::floor(text, offset)).map(|(_, ty)| ty)
 }
 
 fn fields_edit(schema: &Schema, text: &str, offset: usize, ty: &str, chosen: &[String]) -> Result<Edits, String> {
@@ -151,7 +170,7 @@ fn fields_edit(schema: &Schema, text: &str, offset: usize, ty: &str, chosen: &[S
         if fields.is_empty() {
             return Err(format!("The fields of {ty} are there already"));
         }
-        return Ok(Edits { edits: vec![lines_at(text, offset, &fields)], variables: None });
+        return Ok(Edits { edits: vec![lines_at(text, &set, offset, &fields)], variables: None });
     }
     if cst::applies(schema, ty, &sel) {
         let (indent, _) = line_at(text, offset);
@@ -160,7 +179,7 @@ fn fields_edit(schema: &Schema, text: &str, offset: usize, ty: &str, chosen: &[S
         let mut lines = vec![format!("... on {ty} {{")];
         lines.extend(fields.iter().map(|f| format!("{s}{f}")));
         lines.push("}".to_string());
-        return Ok(Edits { edits: vec![lines_at(text, offset, &lines)], variables: None });
+        return Ok(Edits { edits: vec![lines_at(text, &set, offset, &lines)], variables: None });
     }
     Err(format!("{ty} is not selected there: the selection is of {sel}"))
 }
@@ -196,9 +215,9 @@ fn fragment_edit(schema: &Schema, text: &str, offset: usize, ty: &str, chosen: &
     let block = format!("fragment {name} on {ty} {{\n  {}\n}}", fields.join("\n  "));
     let mut edits = vec![at_end(text, &block)];
     // the spread at the cursor, where it may be
-    if let Some((_, sel)) = selection_at(schema, text, offset) {
+    if let Some((set, sel)) = selection_at(schema, text, offset) {
         if cst::applies(schema, ty, &sel) {
-            edits.push(lines_at(text, offset, &[format!("...{name}")]));
+            edits.push(lines_at(text, &set, offset, &[format!("...{name}")]));
         }
     }
     Ok(Edits { edits, variables: None })
@@ -300,7 +319,7 @@ pub fn type_edit(
     root_field: Option<(&str, &str)>,
     keep: Keep,
 ) -> Result<Edits, String> {
-    let offset = offset.min(text.len());
+    let offset = crate::text::floor(text, offset);
     if !schema.types.contains_key(ty) {
         return Err(format!("No type {ty} in the schema"));
     }

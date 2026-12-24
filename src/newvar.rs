@@ -137,13 +137,19 @@ pub(crate) fn block_edit(text: &str, index: &LineIndex, op: &SyntaxNode, key: &s
     if keep == Keep::ByClient {
         return None;
     }
-    Some(block_edit_in(text, index, op, key, value))
+    block_edit_in(text, index, op, key, value)
 }
 
-fn block_edit_in(text: &str, index: &LineIndex, op: &SyntaxNode, key: &str, value: &str) -> TextEdit {
+/// None for a block whose JSON does not read: it is the user's to put right
+fn block_edit_in(text: &str, index: &LineIndex, op: &SyntaxNode, key: &str, value: &str) -> Option<TextEdit> {
     let pair = format!("\"{key}\": {value}");
     let op_end = usize::from(op.text_range().end());
     let eol = text[op_end..].find('\n').map(|i| op_end + i).unwrap_or(text.len());
+    // another definition on its line has what is under it
+    let rest = text[op_end..eol].trim_start_matches([' ', '\t', '\r', ',']);
+    if !rest.is_empty() && !rest.starts_with('#') {
+        return Some(edit_at(index, op_end, format!("\n# @variables {{%\n# {{ {pair} }}\n# %}}\n")));
+    }
     // the lines after the operation: blank ones, then the block
     let mut pos = eol;
     let mut block: Option<(usize, usize)> = None;
@@ -180,21 +186,22 @@ fn block_edit_in(text: &str, index: &LineIndex, op: &SyntaxNode, key: &str, valu
         // the last } of the JSON of the block: the key before it
         let json = &text[from..to];
         if let Some(close) = json.rfind('}') {
-            let open = json.find('{');
-            let inside = open.map(|o| json[o + 1..close].lines().map(|l| l.trim_start_matches(|c| c == '#' || c == ' ')).collect::<String>());
-            let empty = inside.as_deref().is_none_or(|i| i.trim().is_empty());
+            let open = json.find('{').filter(|&o| o < close)?;
+            let inside: String =
+                json[open + 1..close].lines().map(|l| l.trim_start_matches(|c| c == '#' || c == ' ')).collect();
+            let empty = inside.trim().is_empty();
             // after the last of the object, on its line: the } may stand on a line of its own
             let before = json[..close].trim_end_matches(|c: char| c.is_whitespace() || c == '#');
             let at = from + before.len();
             let sep = if empty { " " } else { ", " };
             // a blank before the } when there is none
             let tail = if text[at..].starts_with('}') { " " } else { "" };
-            return edit_at(index, at, format!("{sep}{pair}{tail}"));
+            return Some(edit_at(index, at, format!("{sep}{pair}{tail}")));
         }
         // a block with no object: one put at its start
-        return edit_at(index, from, format!("# {{ {pair} }}\n"));
+        return Some(edit_at(index, from, format!("# {{ {pair} }}\n")));
     }
-    edit_at(index, eol, format!("\n# @variables {{%\n# {{ {pair} }}\n# %}}"))
+    Some(edit_at(index, eol, format!("\n# @variables {{%\n# {{ {pair} }}\n# %}}")))
 }
 
 /// The completion of a new variable at the value of an argument or a field of an input object,

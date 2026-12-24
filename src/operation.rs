@@ -27,7 +27,7 @@
 
 use crate::cst::{self, K};
 use crate::project::{Place, Problem, spreads};
-use crate::text::LineIndex;
+use crate::text::{LineIndex, floor};
 use crate::workspace::{Workspace, path_uri};
 use apollo_compiler::Schema;
 use apollo_compiler::ast;
@@ -85,15 +85,8 @@ fn operations(root: &SyntaxNode) -> Vec<SyntaxNode> {
 /// The only operation in a piece of the text that is selected, and where the tree it is in starts:
 /// the piece is read by itself, whatever is around it
 fn selected(text: &str, start: usize, end: usize) -> Result<(usize, SyntaxNode), String> {
-    let floor = |mut i: usize| {
-        i = i.min(text.len());
-        while !text.is_char_boundary(i) {
-            i -= 1;
-        }
-        i
-    };
-    let start = floor(start);
-    let piece = &text[start..floor(end).max(start)];
+    let start = floor(text, start);
+    let piece = &text[start..floor(text, end).max(start)];
     let mut found = vec![];
     for (base, tree) in cst::trees(piece) {
         // a piece of a definition cut by the selection has braces that look as a query of no name
@@ -102,7 +95,11 @@ fn selected(text: &str, start: usize, end: usize) -> Result<(usize, SyntaxNode),
         found.extend(
             operations(&tree)
                 .into_iter()
-                .filter(|o| whole || usize::from(o.text_range().start()) == first)
+                .filter(|o| {
+                    whole
+                        || usize::from(o.text_range().start()) == first
+                        || o.children().any(|c| c.kind() == K::OPERATION_TYPE)
+                })
                 .map(|o| (start + base, o)),
         );
     }
@@ -118,7 +115,8 @@ fn find_operation(root: &SyntaxNode, offset: usize) -> Result<SyntaxNode, String
     let at = |n: &SyntaxNode| {
         usize::from(n.text_range().start()) <= offset && offset <= usize::from(n.text_range().end())
     };
-    if let Some(op) = operations(root).into_iter().find(at) {
+    // of two that touch there, the one that starts
+    if let Some(op) = operations(root).into_iter().rfind(at) {
         return Ok(op);
     }
     if root.descendants().filter(|n| n.kind() == K::FRAGMENT_DEFINITION).any(|f| at(&f)) {
@@ -400,6 +398,14 @@ fn json_item(label: &str, insert: String, kind: CompletionItemKind, detail: Opti
     }
 }
 
+/// What is written of the string of a JSON that is cut inside it
+fn string_before(json: &str) -> String {
+    let b = json.as_bytes();
+    let escaped = |i: usize| b[..i].iter().rev().take_while(|&&c| c == b'\\').count() % 2 == 1;
+    let start = (0..b.len()).rev().find(|&i| b[i] == b'"' && !escaped(i)).map(|i| i + 1).unwrap_or(0);
+    serde_json::from_str(&format!("\"{}\"", &json[start..])).unwrap_or_else(|_| json[start..].to_string())
+}
+
 /// What may be written at a byte offset of the JSON of the variables of the operation under the
 /// cursor of a file
 pub fn variables(
@@ -480,8 +486,7 @@ pub fn variables(
     // the values it had, by what is typed of one or of its name
     if let Some(schema) = schema.filter(|_| asked) {
         if let Some(source) = crate::values::source(schema, &op, &place.path) {
-            let end = json_offset.min(json.len());
-            let typed = if place.in_string { json[..end].rsplit('"').next().unwrap_or("") } else { "" };
+            let typed = if place.in_string { string_before(&json[..floor(json, json_offset)]) } else { String::new() };
             let typed = typed.to_lowercase();
             let known = ws.values.of(&source);
             for k in known {
@@ -489,7 +494,12 @@ pub fn variables(
                 if !value.to_lowercase().starts_with(&typed) && !k.label.to_lowercase().starts_with(&typed) {
                     continue;
                 }
-                let insert = if k.value.is_string() && !place.in_string { k.value.to_string() } else { value.clone() };
+                // as JSON writes it; inside the quotes, without them
+                let written = k.value.to_string();
+                let insert = match written.strip_prefix('"').and_then(|w| w.strip_suffix('"')) {
+                    Some(inside) if place.in_string => inside.to_string(),
+                    _ => written,
+                };
                 out.push(json_item(&value, insert, CompletionItemKind::VALUE, Some(k.label.clone()), None));
             }
             if known.is_empty() {
