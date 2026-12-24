@@ -6,7 +6,7 @@
 //!   fragment   `fragment TypeFields on Type { ... }` at the end of the file, and its spread at
 //!              the cursor when a selection there may have it
 //!   query      an operation at the end of the file: the root field that gives the type, its
-//!              required arguments as variables, defined and in a block of variables
+//!              required arguments as variables, their JSON in "variables"
 //!
 //! root, field: for query, the root type and its field the operation is to be of, all its arguments
 //! as variables; a mutation of the root of mutations.
@@ -20,7 +20,6 @@
 //! gqlls/typeAt { text, offset }: { "type" }, the type the selection at the offset is of, null out
 //! of every selection.
 
-use crate::newvar::Keep;
 use crate::cst::{self, K};
 use apollo_compiler::Schema;
 use apollo_compiler::ast;
@@ -38,8 +37,7 @@ pub struct Edit {
     pub text: String,
 }
 
-/// The variables of a new operation, for a client that keeps them in a file of its own: the name
-/// of the operation and their JSON
+/// The variables of an operation, for the client to keep: the name of the operation and their JSON
 #[derive(Serialize, Debug)]
 pub struct Variables {
     pub operation: String,
@@ -232,7 +230,6 @@ fn query_edit(
     ty: &str,
     chosen: &[String],
     root_field: Option<(&str, &str)>,
-    keep: Keep,
 ) -> Result<Edits, String> {
     let mut kind = "query";
     let field: &ast::FieldDefinition = match root_field {
@@ -294,15 +291,11 @@ fn query_edit(
             format!(" {{\n    {}\n  }}", field_lines(schema, of, chosen, &HashSet::new())?.join("\n    "))
         }
     };
-    let mut block = format!("{kind} {op}{defs} {{\n  {}{args}{body}\n}}", field.name);
+    let block = format!("{kind} {op}{defs} {{\n  {}{args}{body}\n}}", field.name);
     let mut variables = None;
     if !keys.is_empty() {
         let json = format!("{{ {} }}", keys.join(", "));
-        if keep == Keep::InFile {
-            block.push_str(&format!("\n# @variables {{%\n# {json}\n# %}}"));
-        } else {
-            variables = Some(Variables { operation: op.clone(), text: json });
-        }
+        variables = Some(Variables { operation: op.clone(), text: json });
     }
     Ok(Edits { edits: vec![at_end(text, &block)], variables })
 }
@@ -317,7 +310,6 @@ pub fn type_edit(
     mode: &str,
     chosen: &[String],
     root_field: Option<(&str, &str)>,
-    keep: Keep,
 ) -> Result<Edits, String> {
     let offset = crate::text::floor(text, offset);
     if !schema.types.contains_key(ty) {
@@ -326,7 +318,7 @@ pub fn type_edit(
     let mut edits = match mode {
         "fields" => fields_edit(schema, text, offset, ty, chosen)?,
         "fragment" => fragment_edit(schema, text, offset, ty, chosen)?,
-        "query" => query_edit(schema, text, ty, chosen, root_field, keep)?,
+        "query" => query_edit(schema, text, ty, chosen, root_field)?,
         _ => return Err(format!("No mode {mode}")),
     };
     // the last first, so that each applies to the text the ones before left

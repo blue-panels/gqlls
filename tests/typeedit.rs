@@ -1,6 +1,5 @@
 //! A type of the schema put into a file: its fields, a fragment of it, a query of it.
 
-use gqlls::newvar::Keep;
 use gqlls::introspection;
 use gqlls::typeedit::type_edit;
 
@@ -19,7 +18,7 @@ fn chosen(text: &str, ty: &str, mode: &str, fields: &[&str]) -> Result<String, S
     let fields: Vec<String> = fields.iter().map(|f| f.to_string()).collect();
     let offset = text.find('|').unwrap();
     let mut out = text.replacen('|', "", 1);
-    let edits = type_edit(&schema(), &out, offset, ty, mode, &fields, None, Keep::InFile)?;
+    let edits = type_edit(&schema(), &out, offset, ty, mode, &fields, None)?;
     for e in edits.edits {
         out.replace_range(e.from..e.to, &e.text);
     }
@@ -59,7 +58,7 @@ fn a_fragment() {
 fn a_query() {
     let out = apply("# @endpoint x\n|", "Country", "query").unwrap();
     assert!(out.starts_with("# @endpoint x\n\nquery Country($code: ID!) {\n  country(code: $code) {\n    awsRegion\n"), "{out}");
-    assert!(out.ends_with("  }\n}\n# @variables {%\n# { \"code\": \"\" }\n# %}\n"), "{out}");
+    assert!(out.ends_with("  }\n}\n"), "{out}");
     // a type no query gives
     assert_eq!(apply("|", "State", "query").err().unwrap(), "No query gives State");
     // a name taken
@@ -97,7 +96,7 @@ fn the_type_of_the_selection() {
 /// The operation of a root field, put into an empty file
 fn of_field(schema: &apollo_compiler::Schema, root: &str, field: &str, ty: &str, fields: &[&str]) -> Result<String, String> {
     let fields: Vec<String> = fields.iter().map(|f| f.to_string()).collect();
-    let edits = type_edit(schema, "", 0, ty, "query", &fields, Some((root, field)), Keep::InFile)?;
+    let edits = type_edit(schema, "", 0, ty, "query", &fields, Some((root, field)))?;
     Ok(edits.edits.into_iter().next().unwrap().text)
 }
 
@@ -112,7 +111,7 @@ fn a_query_of_a_field() {
     let out = of_field(&s, "Query", "countries", "Country", &["capital", "continent"]).unwrap();
     assert!(out.contains("  countries(filter: $filter) {\n    capital\n    continent {\n      code\n      name\n    }\n  }\n"), "{out}");
     let out = of_field(&s, "Query", "country", "Country", &["capital"]).unwrap();
-    assert!(out.starts_with("query Country($code: ID!) {\n  country(code: $code) {\n    capital\n  }\n}\n# @variables"), "{out}");
+    assert!(out.starts_with("query Country($code: ID!) {\n  country(code: $code) {\n    capital\n  }\n}\n"), "{out}");
     // fields chosen of another type are not its own
     let out = of_field(&s, "Query", "continents", "Country", &["capital"]).unwrap();
     assert!(out.contains("    code\n    name\n"), "{out}");

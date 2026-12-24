@@ -248,7 +248,7 @@ fn completion_over_lsp() {
 #[test]
 fn variables_kept_by_the_client() {
     let dir = project("noblock", &[]);
-    let mut c = Client::start(&dir, json!({"schema": fixture("countries.json"), "variablesBlock": false}));
+    let mut c = Client::start(&dir, json!({"schema": fixture("countries.json")}));
     let uri = format!("file://{}/a.graphql", dir.display());
     let text = "query Q {\n  country(code: ) { name }\n}\n";
     c.open(&uri, text);
@@ -262,7 +262,6 @@ fn variables_kept_by_the_client() {
     assert_eq!(edits[0]["newText"], "($code: ID!)");
     // a query of a type: its variables apart
     let r = c.request("gqlls/typeEdit", json!({"text": "", "offset": 0, "type": "Country", "mode": "query"}));
-    assert!(!r["edits"][0]["text"].as_str().unwrap().contains("@variables"), "{r}");
     assert_eq!(r["variables"], json!({"operation": "Country", "text": "{ \"code\": \"\" }"}));
 }
 
@@ -549,8 +548,6 @@ fn values_to_variables_as_an_action() {
     let r = ask(json!({}), "refactor");
     assert_eq!(r[0]["title"], "Values to variables");
     let uri = format!("file://{}/q.gql", dir.display());
-    assert_eq!(r[0]["edit"]["changes"][&uri].as_array().unwrap().len(), 3, "{r}");
+    assert_eq!(r[0]["edit"]["changes"][&uri].as_array().unwrap().len(), 2, "{r}");
     assert_eq!(ask(json!({}), "quickfix"), json!([]));
-    // a client that keeps the variables asks for it by gqlls/extract
-    assert_eq!(ask(json!({"variablesBlock": false}), "refactor"), json!([]));
 }

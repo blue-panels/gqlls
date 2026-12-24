@@ -7,7 +7,7 @@
 //!   - one empty line between fields stays, comments stay where they are.
 //!
 //! Each definition is laid out by itself, and what is between them, as the lines "# @endpoint" and
-//! the blocks of variables of bluerig, is not touched; nor is a definition that does not read, or
+//! the scripts of bluerig, is not touched; nor is a definition that does not read, or
 //! the types of a schema.  What comes out has the words and the comments of what went in, or it is
 //! left as it was.
 //!
@@ -496,10 +496,10 @@ mod tests {
         ] {
             assert_eq!(formatted(text), text);
         }
-        // the others are laid out all the same, and the block of variables is not touched
+        // the others are laid out all the same, and the comments between are not touched
         assert_eq!(
-            formatted("query A {\n a(\n\nquery B {\nb}\n# @variables {%\n#   { \"x\":1 }\n# %}\n"),
-            "query A {\n a(\n\nquery B {\n  b\n}\n# @variables {%\n#   { \"x\":1 }\n# %}\n"
+            formatted("query A {\n a(\n\nquery B {\nb}\n# @pre {%\n#   x( 1 )\n# %}\n"),
+            "query A {\n a(\n\nquery B {\n  b\n}\n# @pre {%\n#   x( 1 )\n# %}\n"
         );
     }
 

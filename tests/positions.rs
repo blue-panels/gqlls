@@ -2,7 +2,7 @@
 //! leaves it as right as it was.
 
 use apollo_compiler::ExecutableDocument;
-use gqlls::newvar::Keep;
+use gqlls::extract::To;
 use gqlls::text::LineIndex;
 use gqlls::typeedit::{Edits, type_edit};
 use gqlls::workspace::Workspace;
@@ -29,9 +29,9 @@ const TEXTS: &[&str] = &[
     "{\n  a: alpha\n  obj(id: \"\u{e9}, #\") { alpha } # end\n  alpha @skip(if: true)\n}\n",
     "{ alpha,obj{alpha,obj{alpha}} }",
     "query A {\nquery B { ...F }\nfragment F on Query { beta }",
-    "{ f(x: ) }\n# @variables {%\n# }{\n# %}",
-    "{ f(x: ) }\n# @variables {%\n# { \"y\": \"\u{e9}\" }\n# %}\n",
-    "query A { f(x: ) } query B { beta }\n# @variables {%\n# {}\n# %}",
+    "{ f(x: ) } # }{",
+    "{ f(x: ) }\n# \u{e9}\n",
+    "query A { f(x: ) } query B { beta }",
     "{\u{e9}}",
     "{alpha\n",
     "{ f(x: \"\u{1F600}",
@@ -57,7 +57,7 @@ fn nothing_panics() {
             // any byte for the requests that give one, the start of a character for the others
             let _ = gqlls::typeedit::type_at(schema, text, i);
             for mode in ["fields", "fragment", "query"] {
-                let _ = type_edit(schema, text, i, "Query", mode, &[], None, Keep::InFile);
+                let _ = type_edit(schema, text, i, "Query", mode, &[], None);
             }
             for end in [i, text.len()] {
                 let _ = operation::operation(&ws, path(), text, 0, Some((i, end)));
@@ -69,7 +69,6 @@ fn nothing_panics() {
             navigate::hover(&ws, path(), text, at);
             navigate::definition(&ws, path(), text, at);
             navigate::references(&ws, path(), text, at, true);
-            operation::variables_block(text, at);
             operation::fill(schema, text, at, "");
             let _ = operation::operation(&ws, path(), text, at, None);
         }
@@ -85,7 +84,7 @@ fn a_type_put_anywhere_leaves_the_text_right() {
         for i in 0..=text.len() {
             for ty in ["Query", "Obj"] {
                 for (mode, chosen) in [("fields", vec!["alpha".to_string()]), ("fields", vec![]), ("fragment", vec![])] {
-                    let Ok(edits) = type_edit(schema, text, i, ty, mode, &chosen, None, Keep::InFile) else { continue };
+                    let Ok(edits) = type_edit(schema, text, i, ty, mode, &chosen, None) else { continue };
                     let spread = edits.edits.len();
                     let out = applied(text, edits);
                     // a fragment with no place for its spread is right but not used
@@ -124,9 +123,9 @@ fn values_made_variables_anywhere_leave_the_text_right() {
         let right = ExecutableDocument::parse_and_validate(schema, *text, "q").is_ok();
         for from in 0..=text.len() {
             for to in [from, from + 1, from + 7, text.len()] {
-                for keep in [Keep::InFile, Keep::ByClient] {
+                for place in [To::Json(""), To::Defaults] {
                     let range = (from != to).then_some(from..to);
-                    let Ok(edits) = gqlls::extract::extract(schema, text, from, range, "", keep) else { continue };
+                    let Ok(edits) = gqlls::extract::extract(schema, text, from, range, place) else { continue };
                     let out = applied(text, edits);
                     if right {
                         ExecutableDocument::parse_and_validate(schema, &out, "q")
@@ -138,35 +137,6 @@ fn values_made_variables_anywhere_leave_the_text_right() {
         }
     }
     assert!(tried > 20, "{tried}");
-}
-
-#[test]
-fn a_new_variable_has_its_value_in_the_block_of_its_operation() {
-    let ws = ws();
-    for (text, blocks) in [
-        ("query A { f(x: ) } query B { beta }\n# @variables {%\n# {}\n# %}", 2),
-        ("query A { f(x: ) } # c\n# @variables {%\n# {}\n# %}", 1),
-        ("query A { f(x: ) }", 1),
-    ] {
-        let at = text.find(')').unwrap();
-        let items = complete::at(&ws, path(), text, at);
-        let item = items.iter().find(|i| i.label == "$x").expect("a new variable");
-        let index = LineIndex::new(text);
-        let mut edits: Vec<(usize, String)> = vec![(at, "$x".to_string())];
-        for e in item.additional_text_edits.as_ref().unwrap() {
-            edits.push((index.offset(e.range.start), e.new_text.clone()));
-        }
-        edits.sort_by(|a, b| b.0.cmp(&a.0));
-        let mut out = text.to_string();
-        for (i, t) in edits {
-            out.insert_str(i, &t);
-        }
-        ExecutableDocument::parse_and_validate(ws.schema.as_ref().unwrap(), &out, "q").unwrap_or_else(|e| panic!("{out}\n{e}"));
-        let block = operation::variables_block(&out, out.find("\"x\"").unwrap()).unwrap();
-        assert_eq!(block.operation, 0, "{out}");
-        serde_json::from_str::<serde_json::Value>(&block.json).unwrap();
-        assert_eq!(out.matches("@variables").count(), blocks, "{out}");
-    }
 }
 
 #[test]

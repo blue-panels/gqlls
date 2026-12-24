@@ -59,34 +59,33 @@ fn definitions_of_variables_used() {
 
 #[test]
 fn a_new_variable_where_a_value_goes() {
-    // its definition, the parentheses made; its key in the block there
+    // its definition, the parentheses made
     let out = chosen(
-        "query Q {\n  country(code: |) { name }\n}\n# @variables {%\n# { \"x\": 1 }\n# %}\n",
+        "query Q {\n  country(code: |) { name }\n}\n",
         "$code",
     );
-    assert_eq!(out, "query Q($code: ID!) {\n  country(code: $code) { name }\n}\n# @variables {%\n# { \"x\": 1, \"code\": \"\" }\n# %}\n");
-    // no block: one made; the parentheses there: the definition added
+    assert_eq!(out, "query Q($code: ID!) {\n  country(code: $code) { name }\n}\n");
+    // the parentheses there: the definition added
     let out = chosen("query Q($a: Int) {\n  country(code: |) { name }\n}\n", "$code");
-    assert_eq!(out, "query Q($a: Int, $code: ID!) {\n  country(code: $code) { name }\n}\n# @variables {%\n# { \"code\": \"\" }\n# %}\n");
+    assert_eq!(out, "query Q($a: Int, $code: ID!) {\n  country(code: $code) { name }\n}\n");
     // a query without its keyword
     let out = chosen("{ country(code: |) { name } }", "$code");
-    assert_eq!(out, "query($code: ID!) { country(code: $code) { name } }\n# @variables {%\n# { \"code\": \"\" }\n# %}");
-    // a name taken: a number; the } of the block on its own line; the $ typed
+    assert_eq!(out, "query($code: ID!) { country(code: $code) { name } }");
+    // a name taken: a number; the $ typed
     let out = chosen(
-        "query Q($code: ID!) {\n  a: country(code: $code) { name }\n  b: country(code: $|) { name }\n}\n# @variables {%\n# {\n#   \"code\": \"CZ\"\n# }\n# %}\n",
+        "query Q($code: ID!) {\n  a: country(code: $code) { name }\n  b: country(code: $|) { name }\n}\n",
         "$code2",
     );
-    assert_eq!(out, "query Q($code: ID!, $code2: ID!) {\n  a: country(code: $code) { name }\n  b: country(code: $code2) { name }\n}\n# @variables {%\n# {\n#   \"code\": \"CZ\", \"code2\": \"\"\n# }\n# %}\n");
+    assert_eq!(out, "query Q($code: ID!, $code2: ID!) {\n  a: country(code: $code) { name }\n  b: country(code: $code2) { name }\n}\n");
     // in a field of an input object, an empty object of its type
     let out = chosen("query Q {\n  countries(filter: {code: |}) { name }\n}\n", "$code");
     assert!(out.starts_with("query Q($code: StringQueryOperatorInput) {"), "{out}");
-    assert!(out.contains("# { \"code\": {} }"), "{out}");
     // none in a fragment: it has no definitions of its own
     let (_, _, items) = items("fragment F on Query { country(code: |) { name } }");
     assert!(!items.iter().any(|i| i.label.starts_with('$')));
 }
 
-const FILE: &str = "# @endpoint https://countries.trevorblades.com/graphql\n\nquery Country($code: ID!, $cont|) {\n  country(code: $code) {\n    capital\n    continent {\n      code\n    }\n  }\n}\n\n# @variables {%\n# { \"code\": \"CZ\" }\n# %}\n";
+const FILE: &str = "# @endpoint https://countries.trevorblades.com/graphql\n\nquery Country($code: ID!, $cont|) {\n  country(code: $code) {\n    capital\n    continent {\n      code\n    }\n  }\n}\n\n";
 
 /// The name typed in the definitions: the arguments of the operation, and of the root fields
 #[test]
@@ -97,16 +96,16 @@ fn variables_for_arguments() {
     assert!(labels.contains(&"$continentCode: ID!"), "{labels:?}");
     assert!(labels.contains(&"$continentsFilter: ContinentFilterInput"), "{labels:?}");
     assert!(!labels.iter().any(|l| l.starts_with("$countryCode")), "{labels:?}");
-    // a new root field with the argument, the variable defined, its key in the block
+    // a new root field with the argument, the variable defined
     let out = chosen(FILE, "$continentCode: ID!");
     assert_eq!(
         out,
-        "# @endpoint https://countries.trevorblades.com/graphql\n\nquery Country($code: ID!, $continentCode: ID!) {\n  country(code: $code) {\n    capital\n    continent {\n      code\n    }\n  }\n  continent(code: $continentCode) {\n    \n  }\n}\n\n# @variables {%\n# { \"code\": \"CZ\", \"continentCode\": \"\" }\n# %}\n"
+        "# @endpoint https://countries.trevorblades.com/graphql\n\nquery Country($code: ID!, $continentCode: ID!) {\n  country(code: $code) {\n    capital\n    continent {\n      code\n    }\n  }\n  continent(code: $continentCode) {\n    \n  }\n}\n\n"
     );
     // a field of the operation with an argument not given: it gets it
     let text = "query Q($|) {\n  languages { name }\n}\n";
     let out = chosen(text, "$languagesFilter: LanguageFilterInput");
-    assert_eq!(out, "query Q($languagesFilter: LanguageFilterInput) {\n  languages(filter: $languagesFilter) { name }\n}\n# @variables {%\n# { \"languagesFilter\": {} }\n# %}\n");
+    assert_eq!(out, "query Q($languagesFilter: LanguageFilterInput) {\n  languages(filter: $languagesFilter) { name }\n}\n");
 }
 
 /// Conditions of filters ready, and the arguments with their colon and braces
@@ -126,14 +125,14 @@ fn conditions_and_arguments() {
     assert_eq!(out, "query Q {\n  country(code: $0) { name }\n}\n");
 }
 
-/// @include and @skip with a variable of their own, defined and in the block
+/// @include and @skip with a variable of their own, defined
 #[test]
 fn include_and_skip() {
-    let file = "query Q($code: ID!) {\n  country(code: $code) {\n    capital @|\n  }\n}\n# @variables {%\n# { \"code\": \"CZ\" }\n# %}\n";
+    let file = "query Q($code: ID!) {\n  country(code: $code) {\n    capital @|\n  }\n}\n";
     let out = chosen(file, "include");
-    assert_eq!(out, "query Q($code: ID!, $withCapital: Boolean!) {\n  country(code: $code) {\n    capital @include(if: $withCapital)\n  }\n}\n# @variables {%\n# { \"code\": \"CZ\", \"withCapital\": true }\n# %}\n");
+    assert_eq!(out, "query Q($code: ID!, $withCapital: Boolean!) {\n  country(code: $code) {\n    capital @include(if: $withCapital)\n  }\n}\n");
     let out = chosen(file, "skip");
-    assert!(out.contains("capital @skip(if: $skipCapital)") && out.contains("\"skipCapital\": false"), "{out}");
+    assert!(out.contains("capital @skip(if: $skipCapital)"), "{out}");
     // an alias names it
     let out = chosen("query Q {\n  country(code: \"CZ\") {\n    c: capital @|\n  }\n}\n", "include");
     assert!(out.starts_with("query Q($withC: Boolean!) {"), "{out}");

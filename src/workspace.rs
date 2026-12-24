@@ -59,8 +59,6 @@ pub struct Workspace {
     pub schema_error: Option<String>,
     /// What is wrong in the schema, taken all the same
     pub schema_note: Option<String>,
-    /// Where the variables of the operations are kept
-    pub keep: crate::newvar::Keep,
     /// The files the editor has open, by path
     open: HashMap<PathBuf, Rc<Document>>,
     /// Those of the disk, with what they were told apart by

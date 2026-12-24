@@ -5,8 +5,6 @@
 //!   { "schema": "path" }          the schema, SDL or the JSON of an introspection; from the root
 //!                                 when it is not absolute.  Without it, schema.graphql,
 //!                                 schema.graphqls, schema.gql or schema.json of the root
-//!   { "variablesBlock": false }   the variables are the client's, in a file of its own: no
-//!                                 block "# @variables" put into the file
 //!
 //! Notifications of gqlls, from the client:
 //!
@@ -143,12 +141,11 @@ struct ExtractParams {
     variables: String,
 }
 
-/// What may be done at a range of a file.  A client that keeps the variables itself has a request
-/// for it: an edit of the file would lose the values
+/// What may be done at a range of a file
 fn actions(ws: &Workspace, p: &lsp_types::CodeActionParams) -> Vec<lsp_types::CodeActionOrCommand> {
     use lsp_types::CodeActionKind as Kind;
     let wanted = |only: &Vec<Kind>| only.iter().any(|k| Kind::REFACTOR_EXTRACT.as_str().starts_with(k.as_str()));
-    if ws.keep == crate::newvar::Keep::ByClient || !p.context.only.as_ref().is_none_or(wanted) {
+    if !p.context.only.as_ref().is_none_or(wanted) {
         return vec![];
     }
     let Some(schema) = ws.schema.as_ref() else { return vec![] };
@@ -156,7 +153,7 @@ fn actions(ws: &Workspace, p: &lsp_types::CodeActionParams) -> Vec<lsp_types::Co
     let Some(text) = uri_path(uri.as_str()).and_then(|p| ws.text_of(&p)) else { return vec![] };
     let index = crate::text::LineIndex::new(&text);
     let range = index.offset(p.range.start)..index.offset(p.range.end);
-    let Some(found) = crate::extract::is_there(schema, &text, range, ws.keep) else { return vec![] };
+    let Some(found) = crate::extract::is_there(schema, &text, range) else { return vec![] };
     let edits = found.edits.into_iter().map(|e| lsp_types::TextEdit {
         range: lsp_types::Range::new(index.position(e.from), index.position(e.to)),
         new_text: e.text,
@@ -395,7 +392,7 @@ impl Server {
             crate::extract::EXTRACT => answer(req, |p: ExtractParams| {
                 let schema = ws.schema.as_ref().ok_or("No schema: GraphQL > Update schema...")?;
                 let range = p.range.map(|r| r.from..r.to);
-                crate::extract::extract(schema, &p.text, p.offset, range, &p.variables, ws.keep)
+                crate::extract::extract(schema, &p.text, p.offset, range, crate::extract::To::Json(&p.variables))
             }),
             crate::format::FORMAT => answer(req, |p: FormatParams| {
                 let edits = crate::format::edits(&p.text, 0..p.text.len(), "  ");
@@ -425,7 +422,7 @@ impl Server {
             crate::typeedit::TYPE_EDIT => answer(req, |p: TypeEditParams| {
                 let schema = ws.schema.as_ref().ok_or("No schema: GraphQL > Update schema...")?;
                 let root_field = p.root.as_deref().zip(p.field.as_deref()).filter(|(r, f)| !r.is_empty() && !f.is_empty());
-                crate::typeedit::type_edit(schema, &p.text, p.offset, &p.ty, &p.mode, &p.fields, root_field, ws.keep)
+                crate::typeedit::type_edit(schema, &p.text, p.offset, &p.ty, &p.mode, &p.fields, root_field)
             }),
             crate::typeedit::TYPE_AT => answer(req, |p: TypeAtParams| {
                 let ty = ws.schema.as_ref().and_then(|s| crate::typeedit::type_at(s, &p.text, p.offset));
@@ -473,10 +470,6 @@ pub fn serve() -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
     if let Some(opts) = init.get("initializationOptions") {
         if let Some(path) = opts.get("schema").and_then(schema_path) {
             ws.set_schema_path(path);
-        }
-        // the client keeps the variables in a file of its own: no block of them in the file
-        if opts.get("variablesBlock").and_then(Value::as_bool) == Some(false) {
-            ws.keep = crate::newvar::Keep::ByClient;
         }
     }
     let mut server = Server { connection, ws };

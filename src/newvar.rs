@@ -5,9 +5,8 @@
 //!
 //! At a value of an argument or of a field of an input object: a new variable of the name of the
 //! argument, `$code`, and with it, as additional edits of the one completion, its definition
-//! `$code: ID!` in the operation (its parentheses made when it has none) and its key with an
-//! empty value of its type in the block "# @variables {%" after the operation, as the REST client
-//! of bluerig keeps them (the block made when there is none).  A name taken gets a number.
+//! `$code: ID!` in the operation (its parentheses made when it has none).  A name taken gets a
+//! number.
 
 use crate::cst::{self, K};
 use crate::text::LineIndex;
@@ -17,16 +16,6 @@ use apollo_compiler::schema::ExtendedType;
 use apollo_parser::SyntaxNode;
 use lsp_types::{CompletionItem, CompletionItemKind, Range, TextEdit};
 use std::collections::{BTreeMap, HashSet};
-
-/// Where the variables of the operations are kept, as the client says at `initialize`
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Keep {
-    /// In the file, in a block "# @variables", as the REST client of bluerig once kept them
-    #[default]
-    InFile,
-    /// By the client, apart (variablesBlock false): no edit of a block then
-    ByClient,
-}
 
 /// The names of the variables an operation defines
 pub(crate) fn defined(op: &SyntaxNode) -> HashSet<String> {
@@ -131,79 +120,6 @@ pub(crate) fn definition_edit(index: &LineIndex, op: &SyntaxNode, def: &str) -> 
     edit_at(index, usize::from(op.text_range().start()), format!("query({def}) "))
 }
 
-/// The edit that puts the key of a variable into the block of variables after the operation, or
-/// the block with it
-pub(crate) fn block_edit(text: &str, index: &LineIndex, op: &SyntaxNode, key: &str, value: &str, keep: Keep) -> Option<TextEdit> {
-    if keep == Keep::ByClient {
-        return None;
-    }
-    block_edit_in(text, index, op, key, value)
-}
-
-/// None for a block whose JSON does not read: it is the user's to put right
-fn block_edit_in(text: &str, index: &LineIndex, op: &SyntaxNode, key: &str, value: &str) -> Option<TextEdit> {
-    let pair = format!("\"{key}\": {value}");
-    let op_end = usize::from(op.text_range().end());
-    let eol = text[op_end..].find('\n').map(|i| op_end + i).unwrap_or(text.len());
-    // another definition on its line has what is under it
-    let rest = text[op_end..eol].trim_start_matches([' ', '\t', '\r', ',']);
-    if !rest.is_empty() && !rest.starts_with('#') {
-        return Some(edit_at(index, op_end, format!("\n# @variables {{%\n# {{ {pair} }}\n# %}}\n")));
-    }
-    // the lines after the operation: blank ones, then the block
-    let mut pos = eol;
-    let mut block: Option<(usize, usize)> = None;
-    while pos < text.len() {
-        let start = pos + 1;
-        let end = text[start..].find('\n').map(|i| start + i).unwrap_or(text.len());
-        let line = text[start..end].trim();
-        if line.is_empty() {
-            pos = end;
-            continue;
-        }
-        let is_start = line
-            .strip_prefix('#')
-            .map(str::trim_start)
-            .and_then(|r| r.strip_prefix("@variables"))
-            .is_some_and(|r| r.trim() == "{%");
-        if is_start {
-            // its lines, to the end
-            let mut p = end;
-            while p < text.len() {
-                let s = p + 1;
-                let e = text[s..].find('\n').map(|i| s + i).unwrap_or(text.len());
-                let l = text[s..e].trim();
-                if l.strip_prefix('#').is_some_and(|r| r.trim() == "%}") || !l.starts_with('#') {
-                    block = Some((end + 1, s));
-                    break;
-                }
-                p = e;
-            }
-        }
-        break;
-    }
-    if let Some((from, to)) = block {
-        // the last } of the JSON of the block: the key before it
-        let json = &text[from..to];
-        if let Some(close) = json.rfind('}') {
-            let open = json.find('{').filter(|&o| o < close)?;
-            let inside: String =
-                json[open + 1..close].lines().map(|l| l.trim_start_matches(|c| c == '#' || c == ' ')).collect();
-            let empty = inside.trim().is_empty();
-            // after the last of the object, on its line: the } may stand on a line of its own
-            let before = json[..close].trim_end_matches(|c: char| c.is_whitespace() || c == '#');
-            let at = from + before.len();
-            let sep = if empty { " " } else { ", " };
-            // a blank before the } when there is none
-            let tail = if text[at..].starts_with('}') { " " } else { "" };
-            return Some(edit_at(index, at, format!("{sep}{pair}{tail}")));
-        }
-        // a block with no object: one put at its start
-        return Some(edit_at(index, from, format!("# {{ {pair} }}\n")));
-    }
-    Some(edit_at(index, eol, format!("\n# @variables {{%\n# {{ {pair} }}\n# %}}")))
-}
-
 /// The completion of a new variable at the value of an argument or a field of an input object,
 /// `node`, its type `ty`; `dollar`: the $ is typed already
 pub fn new_variable(
@@ -212,7 +128,6 @@ pub fn new_variable(
     node: &SyntaxNode,
     ty: &ast::Type,
     dollar: bool,
-    keep: Keep,
 ) -> Option<CompletionItem> {
     let op = cst::definition_of(node).filter(|d| d.kind() == K::OPERATION_DEFINITION)?;
     let base = cst::name_of(node)?;
@@ -225,8 +140,7 @@ pub fn new_variable(
     }
     let index = LineIndex::new(text);
     let def = format!("${name}: {ty}");
-    let mut edits = vec![definition_edit(&index, &op, &def)];
-    edits.extend(block_edit(text, &index, &op, &name, &blank(schema, ty), keep));
+    let edits = vec![definition_edit(&index, &op, &def)];
     Some(CompletionItem {
         label: format!("${name}"),
         kind: Some(CompletionItemKind::VARIABLE),
@@ -297,7 +211,7 @@ fn root_field_edit(text: &str, index: &LineIndex, schema: &Schema, op: &SyntaxNo
 /// The variables for the arguments not given of the fields of an operation, then for those of
 /// the root fields it does not select, by the name typed in its definitions; `dollar`: the $ is
 /// typed already
-pub fn for_arguments(schema: &Schema, text: &str, op: &SyntaxNode, dollar: bool, keep: Keep) -> Vec<CompletionItem> {
+pub fn for_arguments(schema: &Schema, text: &str, op: &SyntaxNode, dollar: bool) -> Vec<CompletionItem> {
     let index = LineIndex::new(text);
     let mut taken: HashSet<String> = defined(op).into_iter().chain(undefined(schema, op).into_keys()).collect();
     let mut out = Vec::new();
@@ -335,8 +249,7 @@ pub fn for_arguments(schema: &Schema, text: &str, op: &SyntaxNode, dollar: bool,
             .collect();
         for a in def.arguments.iter().filter(|a| !given.contains(a.name.as_str())) {
             let name = unique(joined(&def.name, &a.name), &mut taken);
-            let mut edits = vec![argument_edit(&index, &field, &a.name, &name)];
-            edits.extend(block_edit(text, &index, op, &name, &blank(schema, &a.ty), keep));
+            let edits = vec![argument_edit(&index, &field, &a.name, &name)];
             item(name, &a.ty, format!("{}({}:)", def.name, a.name), "a", edits);
         }
     }
@@ -364,8 +277,7 @@ pub fn for_arguments(schema: &Schema, text: &str, op: &SyntaxNode, dollar: bool,
         for a in &f.arguments {
             let name = unique(joined(&f.name, &a.name), &mut taken);
             let Some(field_edit) = root_field_edit(text, &index, schema, op, f, &a.name, &name) else { continue };
-            let mut edits = vec![field_edit];
-            edits.extend(block_edit(text, &index, op, &name, &blank(schema, &a.ty), keep));
+            let edits = vec![field_edit];
             item(name, &a.ty, format!("new field {}({}:)", f.name, a.name), "b", edits);
         }
     }

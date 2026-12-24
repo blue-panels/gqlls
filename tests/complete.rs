@@ -129,32 +129,6 @@ fn variables_directives_keywords() {
     assert!(labels(&ws, "# a com|ment\n{ x }").is_empty());
 }
 
-/// In the block of variables of bluerig after an operation, every line a comment: its JSON
-#[test]
-fn the_block_of_variables() {
-    let ws = workspace("roots", None);
-    let file = |block: &str| {
-        format!("# @endpoint x\n\nquery Q($status: OrderStatus, $first: Int) {{ orders(status: $status) {{ id }} }}\n# @variables {{%\n{block}\n# %}}\n")
-    };
-    // a key: the variables not given
-    let l = labels(&ws, &file("# { \"first\": 1, |"));
-    has(&l, &["status"]);
-    has_not(&l, &["first", "query"]);
-    // a value: those of the enum
-    has(&labels(&ws, &file("# { \"status\": | }")), &["PAID", "NEW", "null"]);
-    // over lines, the cursor on the second
-    has(&labels(&ws, &file("# {\n#   \"status\": \"P|\"\n# }")), &["PAID"]);
-    // on the line that starts the block, and in a comment that is no block: nothing
-    let l = labels(&ws, "query Q($s: OrderStatus) { orders { id } }\n# @variab|les {%\n# {}\n# %}\n");
-    assert!(l.is_empty(), "{l:?}");
-    assert!(labels(&ws, "query Q($s: OrderStatus) { orders { id } }\n# { \"s\": |\n").is_empty());
-    // a scalar of any text: the empty string to be filled; on the countries, a key
-    let ws = workspace("countries", None);
-    let f = "query Country($code: ID!) { country(code: $code) { name } }\n# @variables {%\n";
-    assert_eq!(labels(&ws, &format!("{f}# {{ \"code\": | }}\n# %}}\n")), vec!["\"\""]);
-    assert_eq!(labels(&ws, &format!("{f}# {{ |\n# %}}\n")), vec!["code"]);
-}
-
 /// A field of fields comes with its braces, the cursor in them; a required argument first
 #[test]
 fn snippets_of_fields() {

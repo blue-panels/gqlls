@@ -9,9 +9,12 @@
 //! A value of an argument goes whole, an object too; one that has variables in it already gives
 //! those of its fields that have none.  Each variable has the name and the type of its argument, a
 //! number after a name taken.  null stays, and so do the arguments of directives.
+//!
+//! The code action is for a client that has no place for the variables: the values become their
+//! defaults, `$first: Int = 5`.
 
 use crate::cst::{self, K};
-use crate::newvar::{self, Keep};
+use crate::newvar;
 use crate::text::{LineIndex, floor};
 use crate::typeedit::{Edit, Edits, Variables};
 use apollo_compiler::ast::{self, Selection, Value};
@@ -114,14 +117,21 @@ impl Search<'_> {
     }
 }
 
+/// Where the values go
+pub enum To<'a> {
+    /// Into the JSON the client has for the operation
+    Json(&'a str),
+    /// Into the definitions of the variables
+    Defaults,
+}
+
 /// The edits that make variables of the values of the operation at an offset, and their JSON
 pub fn extract(
     schema: &Schema,
     text: &str,
     offset: usize,
     range: Option<Range<usize>>,
-    variables: &str,
-    keep: Keep,
+    to: To,
 ) -> Result<Edits, String> {
     let range = range.map(|r| floor(text, r.start)..floor(text, r.end)).filter(|r| r.start < r.end);
     let offset = range.as_ref().map(|r| r.start).unwrap_or(floor(text, offset));
@@ -142,8 +152,10 @@ pub fn extract(
 
     // a name of the JSON is taken too: its value is of something else
     let mut taken: HashSet<String> = newvar::taken(schema, &op);
-    if let Ok(serde_json::Value::Object(there)) = serde_json::from_str(variables) {
-        taken.extend(there.into_iter().map(|(k, _)| k));
+    if let To::Json(json) = to {
+        if let Ok(serde_json::Value::Object(there)) = serde_json::from_str(json) {
+            taken.extend(there.into_iter().map(|(k, _)| k));
+        }
     }
     let mut made: Vec<(&Found, String)> = vec![];
     let mut edits = vec![];
@@ -158,32 +170,28 @@ pub fn extract(
         edits.push(Edit { from: f.at.start, to: f.at.end, text: format!("${name}") });
     }
     let index = LineIndex::new(text);
-    let mut put = |e: lsp_types::TextEdit| {
-        edits.push(Edit { from: index.offset(e.range.start), to: index.offset(e.range.end), text: e.new_text });
+    let define = |(f, name): &(&Found, String)| match to {
+        To::Json(_) => format!("${name}: {}", f.ty),
+        To::Defaults => format!("${name}: {} = {}", f.ty, &text[f.at.clone()]),
     };
-    let definitions: Vec<String> = made.iter().map(|(f, name)| format!("${name}: {}", f.ty)).collect();
-    put(newvar::definition_edit(&index, &op, &definitions.join(", ")));
-    let pairs: Vec<(String, String)> = made.iter().map(|(f, name)| (name.clone(), f.json.clone())).collect();
-    let mut kept = None;
-    match keep {
-        Keep::ByClient => {
-            let json = crate::operation::with_keys(variables, &pairs).ok_or("The variables are no JSON object")?;
+    let definitions: Vec<String> = made.iter().map(define).collect();
+    let e = newvar::definition_edit(&index, &op, &definitions.join(", "));
+    edits.push(Edit { from: index.offset(e.range.start), to: index.offset(e.range.end), text: e.new_text });
+    let kept = match to {
+        To::Json(json) => {
+            let pairs: Vec<(String, String)> = made.iter().map(|(f, name)| (name.clone(), f.json.clone())).collect();
+            let json = crate::operation::with_keys(json, &pairs).ok_or("The variables are no JSON object")?;
             let operation = def.name.as_ref().map(|n| n.to_string()).unwrap_or_default();
-            kept = Some(Variables { operation, text: json });
+            Some(Variables { operation, text: json })
         }
-        Keep::InFile => {
-            // the first, and the others after its value
-            let (first, rest) = pairs.split_first().unwrap();
-            let value = rest.iter().fold(first.1.clone(), |all, (k, v)| format!("{all}, \"{k}\": {v}"));
-            put(newvar::block_edit(text, &index, &op, &first.0, &value, keep).ok_or("The variables are no JSON object")?);
-        }
-    }
+        To::Defaults => None,
+    };
     edits.sort_by(|a, b| b.from.cmp(&a.from));
     Ok(Edits { edits, variables: kept })
 }
 
-/// Whether there is something to extract: for a client that asks what may be done at a place
-pub fn is_there(schema: &Schema, text: &str, range: Range<usize>, keep: Keep) -> Option<Edits> {
+/// The edits of the code action at a range, when there is something to extract
+pub fn is_there(schema: &Schema, text: &str, range: Range<usize>) -> Option<Edits> {
     let selected = (range.start < range.end).then(|| range.clone());
     let root = cst::tree_at(text, range.start);
     let op = crate::operation::find_operation(&root, range.start).ok()?;
@@ -192,5 +200,5 @@ pub fn is_there(schema: &Schema, text: &str, range: Range<usize>, keep: Keep) ->
     if op.kind() != K::OPERATION_DEFINITION || range.start < usize::from(r.start()) || usize::from(r.end()) < range.start {
         return None;
     }
-    extract(schema, text, range.start, selected, "", keep).ok()
+    extract(schema, text, range.start, selected, To::Defaults).ok()
 }

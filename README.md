@@ -23,7 +23,8 @@ editor that speaks LSP. Linux and macOS.
 - **Formatting**: a selection written on one line stays on it while it fits in
   80 columns; comments and what is between the definitions are not touched.
 - **Values to variables**: the values written in an operation, or those selected,
-  become its variables with the types of their arguments.
+  become its variables with the types of their arguments, the values their
+  defaults.
 - **Outline**: operations and fragments with their fields, types of a schema.
 
 ## Why gqlls
@@ -92,7 +93,6 @@ introspection. gqlls takes `schema.graphql`, `schema.graphqls`, `schema.gql` or
 | Option | What it is |
 |--|--|
 | `schema` | The path of the schema, from the root of the project when it is not absolute |
-| `variablesBlock` | `false`: the client keeps the variables itself, and completion puts no block `# @variables` into the file |
 
 A schema that uses directives or types it does not define is taken all the same.
 The file is read again when it is saved. Without a schema only the syntax is
@@ -108,7 +108,6 @@ vim.lsp.config('gqlls', {
   cmd = { 'gqlls' },
   filetypes = { 'graphql' },
   root_markers = { 'schema.graphql', 'schema.json', '.git' },
-  init_options = { variablesBlock = false },
 })
 vim.lsp.enable('gqlls')
 ```
@@ -124,7 +123,7 @@ GraphQL > Update schema...:
   "id": "graphql",
   "command": ["gqlls"],
   "extensions": {".graphql": "graphql", ".gql": "graphql"},
-  "initialization_options": {"schema": "${cache_dir}/schema.json", "variablesBlock": false}
+  "initialization_options": {"schema": "${cache_dir}/schema.json"}
 }
 ```
 
