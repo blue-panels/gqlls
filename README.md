@@ -49,7 +49,24 @@ The file is read again when it is saved. Without a schema only the syntax is
 checked. The server does not go to the network: an introspection is the
 client's to make.
 
-bluerig has this in its `lsp.json`, and writes the JSON by
+## Editors
+
+**Neovim** 0.11 or later, in `init.lua`:
+
+```lua
+vim.lsp.config('gqlls', {
+  cmd = { 'gqlls' },
+  filetypes = { 'graphql' },
+  root_markers = { 'schema.graphql', 'schema.json', '.git' },
+  init_options = { variablesBlock = false },
+})
+vim.lsp.enable('gqlls')
+```
+
+The schema goes to the root of the project as `schema.graphql` or
+`schema.json`.
+
+**bluerig** has this in its `lsp.json`, and writes the JSON by
 GraphQL > Update schema...:
 
 ```json
@@ -61,9 +78,13 @@ GraphQL > Update schema...:
 }
 ```
 
+Another editor needs the same three things: the command `gqlls`, the files
+`.graphql` and `.gql`, and the root of the project.
+
 ## Methods of its own
 
-For a client that sends the queries too. The parameters and the answers are in
+Everything above is plain LSP. These are for a client that sends the queries
+too, as bluerig does. The parameters and the answers are in
 the comment at the top of the file named.
 
 | Method | What it does | File |
