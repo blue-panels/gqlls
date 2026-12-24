@@ -6,6 +6,7 @@
 //! the spreads written in it wherever the parser stopped.
 
 use crate::cst;
+use crate::embedded::{self, Template};
 use apollo_compiler::ast;
 use apollo_parser::{SyntaxKind as K, SyntaxNode};
 use std::cell::RefCell;
@@ -43,6 +44,13 @@ pub struct Document {
     pub fragments: Vec<Fragment>,
     /// The fragments the operations spread
     pub used: Vec<String>,
+    /// Of a file of code: what it is, and the queries in it.  The text is that of these alone
+    pub code: Option<Code>,
+}
+
+pub struct Code {
+    pub source: String,
+    pub templates: Vec<Template>,
 }
 
 fn name_of_fragment(n: &SyntaxNode) -> Option<String> {
@@ -51,13 +59,28 @@ fn name_of_fragment(n: &SyntaxNode) -> Option<String> {
 
 /// The names of the fragments a node spreads, in their order
 pub fn spreads(node: &SyntaxNode) -> Vec<String> {
-    node.descendants().filter(|n| n.kind() == K::FRAGMENT_SPREAD).filter_map(|s| name_of_fragment(&s)).collect()
+    let names = node.descendants().filter(|n| n.kind() == K::FRAGMENT_SPREAD).filter_map(|s| name_of_fragment(&s));
+    names.filter(|n| !embedded::stands_for_code(n)).collect()
 }
 
 impl Document {
     pub fn read(path: &Path, text: String) -> Document {
-        let mut doc =
-            Document { path: path.to_path_buf(), text: String::new(), trees: vec![], fragments: vec![], used: vec![] };
+        let (text, code) = if embedded::is_code(path) {
+            let (queries, templates) = embedded::of(&text);
+            // that of a file with none is not kept: a project has many
+            let source = if templates.is_empty() { String::new() } else { text };
+            (queries, Some(Code { source, templates }))
+        } else {
+            (text, None)
+        };
+        let mut doc = Document {
+            path: path.to_path_buf(),
+            text: String::new(),
+            trees: vec![],
+            fragments: vec![],
+            used: vec![],
+            code,
+        };
         match ast::Document::parse(&text, path) {
             Ok(ast) => doc.add(0, &text, ast, false),
             Err(_) => {
@@ -71,6 +94,22 @@ impl Document {
         }
         doc.text = text;
         doc
+    }
+
+    /// Whether something of GraphQL is at an offset of the text: all of it, but for one of code
+    pub fn is_query(&self, offset: usize) -> bool {
+        let Some(code) = &self.code else { return true };
+        code.templates.iter().any(|t| t.range.start <= offset && offset <= t.range.end)
+    }
+
+    /// Which of two fragments of a name is that of the project: one of a file of queries, then of
+    /// code, then of a file a tool writes, a copy of the others
+    fn rank(&self) -> u8 {
+        match self.code {
+            None => 0,
+            Some(_) if embedded::is_generated(&self.path) => 2,
+            Some(_) => 1,
+        }
     }
 
     fn place(&self, f: &Fragment) -> Place {
@@ -192,6 +231,11 @@ impl Index {
             for (f, fragment) in doc.fragments.iter().enumerate() {
                 places.entry(fragment.name.clone()).or_default().push((d, f));
             }
+        }
+        for of_name in places.values_mut().filter(|p| p.len() > 1) {
+            let rank = |d: usize| documents[d].rank();
+            let best = of_name.iter().map(|&(d, _)| rank(d)).min();
+            of_name.retain(|&(d, _)| Some(rank(d)) == best);
         }
         let mut index = Index { documents, places, ..Index::default() };
         let first = index.documents.iter().flat_map(|d| d.used.iter().cloned()).collect();

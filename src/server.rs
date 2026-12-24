@@ -31,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+const NO_QUERY: &str = "no such file, or no query there";
 pub const RELOAD_SCHEMA: &str = "gqlls/reloadSchema";
 
 fn capabilities() -> ServerCapabilities {
@@ -75,12 +76,13 @@ struct At {
 }
 
 impl At {
-    /// The path, the text and the byte offset; None when there is no such file
+    /// The path, the text and the byte offset; None when there is no such file, or no query there
     fn read(&self, ws: &Workspace) -> Option<(PathBuf, String, usize)> {
         let path = uri_path(self.at.text_document.uri.as_str())?;
-        let text = ws.text_of(&path)?;
-        let offset = crate::text::LineIndex::new(&text).offset(self.at.position);
-        Some((path, text, offset))
+        let doc = ws.document(&path)?;
+        let offset = crate::text::LineIndex::new(&doc.text).offset(self.at.position);
+        // in code, but in no query of it
+        doc.is_query(offset).then(|| (path, doc.text.clone(), offset))
     }
 }
 
@@ -154,10 +156,14 @@ fn actions(ws: &Workspace, p: &lsp_types::CodeActionParams) -> Vec<lsp_types::Co
     }
     let Some(schema) = ws.schema.as_ref() else { return vec![] };
     let uri = &p.text_document.uri;
-    let Some(text) = uri_path(uri.as_str()).and_then(|p| ws.text_of(&p)) else { return vec![] };
-    let index = crate::text::LineIndex::new(&text);
+    let Some(doc) = uri_path(uri.as_str()).and_then(|p| ws.document(&p)) else { return vec![] };
+    let text = &doc.text;
+    let index = crate::text::LineIndex::new(text);
     let range = index.offset(p.range.start)..index.offset(p.range.end);
-    let Some(found) = crate::extract::is_there(schema, &text, range) else { return vec![] };
+    if !doc.is_query(range.start) {
+        return vec![];
+    }
+    let Some(found) = crate::extract::is_there(schema, text, range) else { return vec![] };
     let edits = found.edits.into_iter().map(|e| lsp_types::TextEdit {
         range: lsp_types::Range::new(index.position(e.from), index.position(e.to)),
         new_text: e.text,
@@ -181,6 +187,17 @@ struct RenameParams {
     new_name: Option<String>,
     #[serde(default)]
     variables: String,
+}
+
+/// The edits of a file of code by the bytes of the code, not of the text of its queries
+fn in_code(ws: &Workspace, file: &mut crate::rename::File) {
+    let Some(doc) = ws.document(&file.path) else { return };
+    let Some(code) = &doc.code else { return };
+    let (queries, source) = (crate::text::LineIndex::new(&doc.text), crate::text::LineIndex::new(&code.source));
+    for e in &mut file.edits {
+        e.from = source.offset(queries.position(e.from));
+        e.to = source.offset(queries.position(e.to));
+    }
 }
 
 fn workspace_edit(ws: &Workspace, files: Vec<crate::rename::File>) -> lsp_types::WorkspaceEdit {
@@ -214,7 +231,9 @@ fn formatting(
     range: Option<lsp_types::Range>,
     options: &lsp_types::FormattingOptions,
 ) -> Vec<lsp_types::TextEdit> {
-    let Some(text) = uri_path(file.uri.as_str()).and_then(|p| ws.text_of(&p)) else { return vec![] };
+    // the queries in code are laid out as the code is, by its own tools
+    let path = uri_path(file.uri.as_str()).filter(|p| !crate::embedded::is_code(p));
+    let Some(text) = path.and_then(|p| ws.text_of(&p)) else { return vec![] };
     let index = crate::text::LineIndex::new(&text);
     let range = range.map(|r| index.offset(r.start)..index.offset(r.end)).unwrap_or(0..text.len());
     let unit = if options.insert_spaces { " ".repeat(options.tab_size.clamp(1, 16) as usize) } else { "\t".to_string() };
@@ -426,7 +445,7 @@ impl Server {
                 Ok(formatting(ws, &p.text_document, Some(p.range), &p.options))
             }),
             "textDocument/prepareRename" => answer(req, |p: At| {
-                let (_, text, offset) = p.read(ws).ok_or("no such file")?;
+                let (_, text, offset) = p.read(ws).ok_or(NO_QUERY)?;
                 let t = crate::rename::target(&text, offset)?;
                 let index = crate::text::LineIndex::new(&text);
                 let range = lsp_types::Range::new(index.position(t.range.start), index.position(t.range.end));
@@ -434,18 +453,21 @@ impl Server {
             }),
             "textDocument/rename" => answer(req, |p: lsp_types::RenameParams| {
                 ws.look_again();
-                let (path, text, offset) = At { at: p.text_document_position }.read(ws).ok_or("no such file")?;
+                let (path, text, offset) = At { at: p.text_document_position }.read(ws).ok_or(NO_QUERY)?;
                 let done = crate::rename::rename(ws, &path, &text, offset, &p.new_name, None)?;
                 Ok(workspace_edit(ws, done.files))
             }),
             crate::rename::RENAME => answer(req, |p: RenameParams| {
                 ws.look_again();
-                let path = uri_path(&p.uri).ok_or("no such file")?;
+                let path = uri_path(&p.uri).ok_or(NO_QUERY)?;
                 let Some(new) = &p.new_name else {
                     let t = crate::rename::target(&p.text, p.offset)?;
                     return Ok(json!({ "kind": t.kind, "name": t.name }));
                 };
-                let done = crate::rename::rename(ws, &path, &p.text, p.offset, new, Some(&p.variables))?;
+                let mut done = crate::rename::rename(ws, &path, &p.text, p.offset, new, Some(&p.variables))?;
+                for f in &mut done.files {
+                    in_code(ws, f);
+                }
                 serde_json::to_value(done).map_err(|e| e.to_string())
             }),
             "textDocument/codeAction" => answer(req, |p: lsp_types::CodeActionParams| Ok(actions(ws, &p))),
@@ -461,7 +483,7 @@ impl Server {
             crate::operation::OPERATION => answer(req, |p: OperationParams| {
                 // what goes to a server is of the files as they are now
                 ws.look_again();
-                let (path, text, offset) = p.at.read(ws).ok_or("no such file")?;
+                let (path, text, offset) = p.at.read(ws).ok_or(NO_QUERY)?;
                 let index = crate::text::LineIndex::new(&text);
                 let range = p.range.map(|r| (index.offset(r.start), index.offset(r.end)));
                 crate::operation::operation(ws, &path, &text, offset, range)

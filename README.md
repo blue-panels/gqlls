@@ -1,7 +1,8 @@
 # gqlls
 
-A GraphQL language server for query files, `.graphql` and `.gql`. It is one
-program written in Rust and needs no node.
+A GraphQL language server for query files, `.graphql` and `.gql`, and for the
+queries in the code of JavaScript and TypeScript. It is one program written in
+Rust and needs no node.
 
 It was written for the GraphQL client of
 [bluerig](https://github.com/blue-panels/bluerig), and works over stdio with any
@@ -27,6 +28,10 @@ editor that speaks LSP. Linux and macOS.
 - **Values to variables**: the values written in an operation, or those selected,
   become its variables with the types of their arguments, the values their
   defaults.
+- **Queries in code**: the templates `` gql`...` `` and `` graphql`...` `` of
+  `.ts`, `.tsx`, `.js` and `.jsx` files, `` graphql(`...`) ``, and those after
+  `/* GraphQL */`. All of the above but formatting works in them, and a fragment
+  is found from code in a file of queries and the other way.
 - **Outline**: operations and fragments with their fields, types of a schema.
 
 ## Why gqlls
@@ -51,16 +56,15 @@ have nothing like them. In any editor, with plain LSP, a new variable is defined
 in the operation as it is put in, and one item puts in all the plain fields of a
 type.
 
-When the queries are in the code of a TypeScript project, take
-[graphox][2] or [GraphQLSP][3]: gqlls reads `.graphql` files only. graphox also
-generates the types.
+A TypeScript project that wants its types made from the queries as well takes
+[graphox][2] or [GraphQLSP][3]: gqlls makes none.
 
 | | gqlls | [graphql-lsp][1] | [graphox][2] | [GraphQLSP][3] | [Relay][4] | [skaji][5] | [Apollo][6] |
 |--|--|--|--|--|--|--|--|
 | Made for | files of queries | any project | monorepos of TypeScript | TypeScript | projects on Relay | files of schemas | schemas, Federation |
 | Written in | Rust | TypeScript | Rust | TypeScript | Rust | Go | Rust |
 | Queries in `.graphql` | yes | yes | yes | in a TypeScript project | no | yes | no |
-| Queries in JavaScript and TypeScript | no | yes | yes | yes | yes | no | no |
+| Queries in JavaScript and TypeScript | yes | yes | yes | yes | yes | no | no |
 | To be set up | nothing | graphql-config | `graphox.yaml` | `tsconfig.json` | Relay config | nothing | - |
 | Where a fragment is used | yes | no | yes | yes | yes | no | no |
 | Rename | fragments, variables, operations | no | yes | fragments | yes | types of a schema | no |
@@ -126,7 +130,7 @@ client's to make.
 ```lua
 vim.lsp.config('gqlls', {
   cmd = { 'gqlls' },
-  filetypes = { 'graphql' },
+  filetypes = { 'graphql', 'typescript', 'typescriptreact', 'javascript', 'javascriptreact' },
   root_markers = { 'schema.graphql', 'schema.json', '.git' },
 })
 vim.lsp.enable('gqlls')
@@ -148,7 +152,14 @@ GraphQL > Update schema...:
 ```
 
 Another editor needs the same three things: the command `gqlls`, the files
-`.graphql` and `.gql`, and the root of the project.
+`.graphql` and `.gql`, and those of the code when it has queries, and the root of
+the project. In code gqlls stands beside the server of the language: outside the
+queries it answers nothing.
+
+What the code puts into a definition by `${...}` is not known to gqlls, and the
+problems of that definition are not told. A fragment that is in a file of queries
+and in code too is that of the file of queries; one in a file a tool writes
+(`__generated__`, `*.generated.ts`, `gen/`) is a copy of the others.
 
 ## Methods of its own
 

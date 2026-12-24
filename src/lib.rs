@@ -3,6 +3,7 @@ pub mod complete;
 pub mod conditions;
 pub mod cst;
 pub mod diagnostics;
+pub mod embedded;
 pub mod extract;
 pub mod format;
 pub mod introspection;

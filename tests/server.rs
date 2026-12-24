@@ -580,3 +580,94 @@ fn rename_over_lsp() {
     assert_eq!(r["files"][0]["edits"], json!([{"from": 22, "to": 23, "text": "Fields"}]));
     assert_eq!((&r["files"][1]["open"], &r["files"][1]["path"]), (&json!(true), &json!(dir.join("f.gql"))));
 }
+
+#[test]
+fn problems_of_the_queries_in_code() {
+    let dir = project("code", &[("frags.graphql", "fragment Names on Country { name native }\n")]);
+    let mut c = Client::start(&dir, json!({"schema": fixture("countries.json")}));
+    let uri = format!("file://{}/app.tsx", dir.display());
+    // each template by itself: two queries of no name, one that does not read, the code around
+    let text = "import gql from 'gql';\nconst \u{1F600} = gql`{ country(code: \"CZ\") { ...Names capitall } }`;\n\
+                const a = gql`{ countries { code } }`, b = gql`{ countries { `;\n\
+                const F = gql`fragment F on Country { code nope }`;\n\
+                const q = gql`query Q { countries { ...F } } ${F}`;\n\
+                const e = <p>country {capitall}</p>;\n";
+    c.open(&uri, text);
+    let d = c.diagnostics(&uri);
+    let all: Vec<(u64, String)> =
+        d.iter().map(|d| (d["range"]["start"]["line"].as_u64().unwrap(), d["message"].as_str().unwrap().to_string())).collect();
+    assert_eq!(all.iter().map(|a| a.0).collect::<Vec<_>>(), [1, 2, 2, 3], "{all:?}");
+    assert!(all[0].1.contains("capitall") && all[3].1.contains("nope"), "{all:?}");
+    let col = "const \u{1F600} = gql`{ country(code: \"CZ\") { ...Names ".encode_utf16().count();
+    assert_eq!(d[0]["range"]["start"], json!({"line": 1, "character": col}));
+
+    // what the code puts into a definition: nothing is told of it, but of the one after it
+    c.change(&uri, 2, "gql`query A($c: ID!) { country(code: ${c}) { ${more} nope } } query B { countries { nope } }`; gql`{ no }`");
+    let m = messages(&c.diagnostics(&uri));
+    assert_eq!(m.len(), 2, "{m:?}");
+    assert!(m[1].contains("no"), "{m:?}");
+
+    // no query any more
+    c.change(&uri, 3, "const x = `{ country { capitall } }`;\n");
+    assert_eq!(c.diagnostics(&uri), Vec::<Value>::new());
+}
+
+#[test]
+fn completion_and_definition_in_code() {
+    let dir = project("code-complete", &[("frags.graphql", "\nfragment Names on Country { name }\n")]);
+    let mut c = Client::start(&dir, json!({"schema": fixture("countries.json")}));
+    let uri = format!("file://{}/app.ts", dir.display());
+    c.open(&uri, "const \u{e9} = '\u{1F600}', q = gql`{ countries { cap } }`;\nconst w = gql`{ countries { ...Names } }`;\n");
+    let mut at = |method: &str, line: u32, before: &str| {
+        c.request(method, json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": before.encode_utf16().count()}}))
+    };
+    let items = at("textDocument/completion", 0, "const \u{e9} = '\u{1F600}', q = gql`{ countries { cap");
+    assert!(items.as_array().unwrap().iter().any(|i| i["label"] == "capital"), "{items}");
+    // in the code there is nothing of ours
+    assert_eq!(at("textDocument/completion", 0, "const "), json!([]));
+    assert_eq!(at("textDocument/hover", 1, "con"), Value::Null);
+    let d = at("textDocument/definition", 1, "const w = gql`{ countries { ...Na");
+    assert!(d.to_string().contains("frags.graphql") && d.to_string().contains("\"line\":1"), "{d}");
+    let h = at("textDocument/hover", 1, "const w = gql`{ coun");
+    assert!(h.to_string().contains("Query.countries"), "{h}");
+    let f = c.request("textDocument/formatting", json!({"textDocument": {"uri": uri}, "options": {"tabSize": 2, "insertSpaces": true}}));
+    assert_eq!(f, json!([]));
+}
+
+#[test]
+fn a_fragment_of_queries_and_of_code() {
+    let code = "const \u{e9} = '\u{1F600}'; export const A = gql`query A { orders { ...F } }`;\n";
+    let f = "fragment F on Order { id }\n";
+    let copy = format!("export const F = gql`{f}`;\n");
+    let dir = project(
+        "code-fragments",
+        &[("schema.graphql", SDL), ("f.gql", f), ("a.ts", code), ("src/gen/graphql.ts", &copy), ("node_modules/x/i.js", &copy)],
+    );
+    let mut c = Client::start(&dir, json!({}));
+    let uri = |n: &str| format!("file://{}/{n}", dir.display());
+    // that of the tool is a copy, and the code uses it
+    c.open(&uri("f.gql"), f);
+    assert_eq!(c.diagnostics(&uri("f.gql")), Vec::<Value>::new());
+    c.open(&uri("a.ts"), code);
+    assert_eq!(c.diagnostics(&uri("a.ts")), Vec::<Value>::new());
+
+    // its places are those of the code, by the lines and by the bytes
+    let mut params = json!({"textDocument": {"uri": uri("f.gql")}, "position": {"line": 0, "character": 9}});
+    params["newName"] = json!("Fields");
+    let r = c.request("textDocument/rename", params);
+    let col = code.lines().next().unwrap().split("F }").next().unwrap().encode_utf16().count();
+    assert_eq!(r["changes"][uri("a.ts")][0]["range"]["start"], json!({"line": 0, "character": col}), "{r}");
+    let r = c.request("gqlls/rename", json!({"uri": uri("f.gql"), "text": f, "offset": 9, "newName": "Fields"}));
+    let files = r["files"].as_array().unwrap();
+    let e = &files.iter().find(|f| f["path"] == json!(dir.join("a.ts"))).unwrap()["edits"][0];
+    assert_eq!(&code[e["from"].as_u64().unwrap() as usize..e["to"].as_u64().unwrap() as usize], "F");
+    // two of the code itself are two
+    std::fs::remove_file(dir.join("f.gql")).unwrap();
+    std::fs::write(dir.join("b.ts"), &copy).unwrap();
+    std::fs::write(dir.join("c.ts"), &copy).unwrap();
+    c.notify("textDocument/didClose", json!({"textDocument": {"uri": uri("f.gql")}}));
+    c.drain();
+    c.change(&uri("a.ts"), 2, code);
+    let m = messages(&c.diagnostics(&uri("a.ts")));
+    assert!(m.len() == 1 && m[0].contains("more than once") && !m[0].contains("gen/"), "{m:?}");
+}

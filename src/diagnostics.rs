@@ -92,11 +92,33 @@ fn read(path: &Path, text: &str, index: &LineIndex, out: &mut Vec<Diagnostic>) -
     ast::Document::new()
 }
 
-/// The problems of the file at `path` of text `text`
+/// The problems of the file at `path` of text `text`; in code each of its templates is a document
+/// of its own, as it is for what reads it there
 pub fn of_file(ws: &Workspace, path: &Path, text: &str) -> Vec<Diagnostic> {
+    if !crate::embedded::is_code(path) {
+        return of_text(ws, path, text, text, 0..text.len());
+    }
+    let Some(doc) = ws.document(path) else { return vec![] };
+    let Some(code) = &doc.code else { return vec![] };
+    let index = LineIndex::new(text);
+    let mut out = vec![];
+    for t in &code.templates {
+        let one = crate::chunks::without(&text[..t.range.end], &[0..t.range.start]);
+        let mut found = of_text(ws, path, text, &one, t.range.clone());
+        // nobody knows what the code makes of these
+        let made = crate::chunks::of(&one).into_iter().filter(|d| t.holes.iter().any(|h| d.start <= h.start && h.end <= d.end));
+        let made: Vec<Range> = made.map(|d| Range::new(index.position(d.start), index.position(d.end))).collect();
+        found.retain(|d| !made.iter().any(|m| m.start <= d.range.start && d.range.start <= m.end));
+        out.extend(found);
+    }
+    out
+}
+
+/// The problems of `one`, the text with only what is in `within` seen
+fn of_text(ws: &Workspace, path: &Path, text: &str, one: &str, within: std::ops::Range<usize>) -> Vec<Diagnostic> {
     let index = LineIndex::new(text);
     let mut out = Vec::new();
-    let mut doc = read(path, text, &index, &mut out);
+    let mut doc = read(path, one, &index, &mut out);
     if doc.definitions.is_empty() {
         return out;
     }
@@ -113,8 +135,14 @@ pub fn of_file(ws: &Workspace, path: &Path, text: &str) -> Vec<Diagnostic> {
         .filter_map(|d| d.as_fragment_definition().map(|f| f.name.to_string()))
         .collect();
     let Some(this) = project.documents.iter().find(|d| d.path == path) else { return out };
-    let spread = this.used.iter().chain(this.fragments.iter().flat_map(|f| &f.spreads)).cloned();
-    let mut needed: Vec<String> = project.reached(spread.collect()).into_iter().collect();
+    let trees = this.trees.iter().flat_map(|(base, tree)| tree.children().map(move |n| (*base, n)));
+    let of_one: Vec<_> = trees
+        .filter(|(base, n)| within.contains(&(base + usize::from(n.text_range().start()))) || within.is_empty())
+        .collect();
+    let mut spread: Vec<String> = of_one.iter().flat_map(|(_, n)| crate::project::spreads(n)).collect();
+    // those past where the parser stopped too
+    spread.extend(crate::chunks::spreads(one));
+    let mut needed: Vec<String> = project.reached(spread).into_iter().collect();
     needed.sort();
     for name in needed.iter().filter(|n| !own.contains(n.as_str())) {
         if let Some(d) = project.places(name).iter().find_map(|(_, f)| f.ast.clone()) {
@@ -155,12 +183,13 @@ pub fn of_file(ws: &Workspace, path: &Path, text: &str) -> Vec<Diagnostic> {
 
     // what is wrong in the fragments of the other files, where this one comes to them: the
     // compiler tells what is of this one
-    for (base, tree) in &this.trees {
+    for (base, tree) in &of_one {
         for n in tree.descendants().filter(|n| n.kind() == K::FRAGMENT_SPREAD) {
             let Some(n) = n.children().find(|c| c.kind() == K::FRAGMENT_NAME) else { continue };
             let Some(name) = cst::name_of(&n) else { continue };
             let places = project.places(&name);
-            if places.iter().all(|(d, _)| d.path == path) {
+            // what is in this document alone the compiler has seen
+            if places.iter().all(|(d, f)| d.path == path && within.contains(&f.offset())) {
                 continue;
             }
             let Some(problem) = project.problem(&name) else { continue };

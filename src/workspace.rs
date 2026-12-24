@@ -1,8 +1,9 @@
 //! What the server knows: the schema, the files of GraphQL of the project, the text of those the
 //! editor has open.
 //!
-//! The project is the root the client gives at `initialize`; its `.graphql` and `.gql` files are
-//! read from the disk, those open from the editor, as they are being edited.  A fragment of
+//! The project is the root the client gives at `initialize`; its `.graphql` and `.gql` files, and
+//! the queries in its code of JavaScript and TypeScript (embedded.rs), are read from the disk,
+//! those open from the editor, as they are being edited.  A fragment of
 //! another file is known to the queries of every file, as a client that sends a query with the
 //! fragments it needs from the files beside it.
 //!
@@ -156,9 +157,14 @@ impl Workspace {
         files
     }
 
-    /// The text of a file: the editor's when it is open, else the disk's
+    /// A file: the editor's when it is open, else the disk's
+    pub fn document(&self, path: &Path) -> Option<Rc<Document>> {
+        self.open.get(path).cloned().or_else(|| self.from_disk(path))
+    }
+
+    /// The text of GraphQL of a file
     pub fn text_of(&self, path: &Path) -> Option<String> {
-        self.open.get(path).map(|d| d.text.clone()).or_else(|| std::fs::read_to_string(path).ok())
+        self.document(path).map(|d| d.text.clone())
     }
 
     /// A file of the disk, read when it is another than it was
@@ -197,7 +203,12 @@ impl Workspace {
         }
         let mut documents: Vec<Rc<Document>> =
             project.documents.iter().filter(|d| d.path != path).cloned().collect();
-        documents.push(Rc::new(Document::read(path, text.to_string())));
+        // the text of code is that of its queries already
+        let document = match crate::embedded::is_code(path) {
+            true => self.document(path),
+            false => Some(Rc::new(Document::read(path, text.to_string()))),
+        };
+        documents.extend(document);
         documents.sort_by(|a, b| a.path.cmp(&b.path));
         Rc::new(Index::new(documents))
     }
@@ -218,7 +229,7 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
             if depth < DEPTH && !name.starts_with('.') && !SKIPPED.contains(&name.as_ref()) {
                 walk(&path, depth + 1, out);
             }
-        } else if kind.is_file() && is_graphql(&path) {
+        } else if kind.is_file() && (is_graphql(&path) || crate::embedded::is_code(&path)) {
             out.push(path);
         }
     }

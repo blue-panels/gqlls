@@ -4,7 +4,10 @@
 //! A definition starts with its keyword, or the brace of a query of no name, at the start of a
 //! line; its description before it is of it.  Further in, `query Name {` on a line is one too, and
 //! not `query {`, which is a field of many servers.
+//!
+//! Between the marks of embedded.rs, those of a template of code, are definitions of their own.
 
+use crate::embedded::MARK;
 use std::ops::Range;
 
 const NAMED: &[&str] = &[
@@ -78,6 +81,16 @@ fn scan(text: &str) -> Vec<(T, Range<usize>)> {
 
 /// The definitions of the text: from the first token of each to the end of its last
 pub fn of(text: &str) -> Vec<Range<usize>> {
+    let mut out = vec![];
+    let mut base = 0;
+    for part in text.split(MARK) {
+        out.extend(of_part(part).into_iter().map(|r| base + r.start..base + r.end));
+        base += part.len() + MARK.len_utf8();
+    }
+    out
+}
+
+fn of_part(text: &str) -> Vec<Range<usize>> {
     let tokens = scan(text);
     let at_line = |i: usize| i == 0 || text.as_bytes()[i - 1] == b'\n';
     // the first of its line
@@ -175,7 +188,7 @@ pub fn spreads(text: &str) -> Vec<String> {
         .windows(4)
         .filter(|w| w[0].0 == dot && w[1].0 == dot && w[2].0 == dot && w[3].0 == T::Name)
         .map(|w| text[w[3].1.clone()].to_string())
-        .filter(|n| n != "on")
+        .filter(|n| n != "on" && !crate::embedded::stands_for_code(n))
         .collect()
 }
 
@@ -216,6 +229,12 @@ mod tests {
         assert_eq!(pieces("{ a(b: [1, \"x\"\nquery B { b }"), ["{ a(b: [1, \"x\"", "query B { b }"]);
         // a string with no end, half of a spread
         assert_eq!(pieces("{ a(b: \"x\\\n\nquery B { ..\nquery C { \u{e9}").len(), 3);
+    }
+
+    #[test]
+    fn templates_of_code() {
+        let text = format!("{MARK}query A {{ a {{{MARK}  {MARK}{{ b }}{MARK}");
+        assert_eq!(pieces(&text), ["query A { a {", "{ b }"]);
     }
 
     #[test]
