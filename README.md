@@ -31,8 +31,29 @@ editor that speaks LSP. Linux and macOS.
 
 ## Why gqlls
 
-For files of queries it starts at once, takes little, needs no configuration,
-and offers more than the names of the fields.
+It knows not only the query but the values that go with it. A client that sends
+the queries gets from it what a language server does not usually do:
+
+- **The JSON of the variables is completed too**: the names, the input fields,
+  the values of enums. The required variables that are missing are put in.
+- **Real values, by their names**: Ctrl-Space inside the quotes of `code: ""`
+  offers `EU Europe`, taken from the responses the server has given. When there
+  are none yet, it makes the small query that asks for them.
+- **A query from a type**: point at a type of the schema and get a query that
+  returns it, with its required arguments as variables; or a fragment of it, or
+  its fields put into the selection.
+- **Values to variables**: a query written with the values in it becomes one
+  with variables, their types taken from the schema, their JSON beside it.
+
+These are its own methods over LSP, listed [below](#methods-of-its-own);
+bluerig uses all of them. graphql-lsp, graphox, GraphQLSP and skaji's server
+have nothing like them. In any editor, with plain LSP, a new variable is defined
+in the operation as it is put in, and one item puts in all the plain fields of a
+type.
+
+When the queries are in the code of a TypeScript project, take
+[graphox][2] or [GraphQLSP][3]: gqlls reads `.graphql` files only. graphox also
+generates the types.
 
 | | gqlls | [graphql-lsp][1] | [graphox][2] | [GraphQLSP][3] | [Relay][4] | [skaji][5] | [Apollo][6] |
 |--|--|--|--|--|--|--|--|
@@ -44,7 +65,7 @@ and offers more than the names of the fields.
 | Where a fragment is used | yes | no | yes | yes | yes | no | no |
 | Rename | fragments, variables, operations | no | yes | fragments | yes | types of a schema | no |
 | Outline | yes | yes | yes | in VS Code | no | no | no |
-| Formatting of queries | yes | no | no | no | no | no | no |
+| Formatting of queries | yes | no | as a code action | no | no | no | no |
 
 By the sources and the documentation of each, December 2026. gqlls and skaji
 need nothing when the schema is a file in the project.
