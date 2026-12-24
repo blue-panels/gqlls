@@ -10,7 +10,8 @@ editor that speaks LSP. Linux and macOS.
 ## What it does
 
 - **Problems**: the syntax, and with a schema the validation rules of GraphQL,
-  with the names that may have been meant: "Did you mean `capital`?"
+  with the names that may have been meant: "Did you mean `capital`?" An
+  operation with a brace missing does not hide the problems of the others.
   Fragments of the other files of the project are taken into account.
 - **Completion**: fields, arguments, values of enums, input fields, fragments,
   directives, variables. A field with fields of its own brings its braces and
@@ -19,6 +20,7 @@ editor that speaks LSP. Linux and macOS.
 - **Hover**: the type, the arguments and the description.
 - **Definition and references** of fragments, in all files of the project, and
   of variables.
+- **Outline**: operations and fragments with their fields, types of a schema.
 
 ## Install
 

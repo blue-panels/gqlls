@@ -51,6 +51,7 @@ fn capabilities() -> ServerCapabilities {
         hover_provider: Some(lsp_types::HoverProviderCapability::Simple(true)),
         definition_provider: Some(lsp_types::OneOf::Left(true)),
         references_provider: Some(lsp_types::OneOf::Left(true)),
+        document_symbol_provider: Some(lsp_types::OneOf::Left(true)),
         ..ServerCapabilities::default()
     }
 }
@@ -237,6 +238,12 @@ impl Server {
                                 crate::navigate::definition(&self.ws, &path, &text, offset)
                             });
                             lsp_server::Response::new_ok(req.id, location)
+                        }
+                        "textDocument/documentSymbol" => {
+                            let uri = req.params.get("textDocument").and_then(|d| d.get("uri"));
+                            let path = uri.and_then(Value::as_str).and_then(uri_path);
+                            let text = path.and_then(|p| self.ws.text_of(&p)).unwrap_or_default();
+                            lsp_server::Response::new_ok(req.id, crate::symbols::of(&text))
                         }
                         "textDocument/references" => {
                             let declaration = req

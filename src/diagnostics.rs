@@ -3,6 +3,9 @@
 //! The file is checked together with the fragments of the other files of the project, as a
 //! client sends an operation with the fragments it needs; only the problems in the file itself
 //! are told, a fragment of another file not being used there being none.
+//!
+//! A definition that does not read has its syntax told and is left out; the others are checked all
+//! the same (chunks.rs).
 
 use crate::text::LineIndex;
 use crate::workspace::Workspace;
@@ -20,6 +23,7 @@ const SOURCE: &str = "gqlls";
 fn to_lsp(
     list: &DiagnosticList,
     file: FileId,
+    base: usize,
     index: &LineIndex,
     by: Option<(&Schema, &ast::Document)>,
     out: &mut Vec<Diagnostic>,
@@ -29,7 +33,7 @@ fn to_lsp(
         if span.file_id() != file {
             continue;
         }
-        let range = Range::new(index.position(span.offset()), index.position(span.end_offset()));
+        let range = Range::new(index.position(base + span.offset()), index.position(base + span.end_offset()));
         let message = d.error.to_string();
         let message = match by {
             Some((schema, doc)) => crate::suggest::with_names(message, schema, doc),
@@ -45,29 +49,94 @@ fn to_lsp(
     }
 }
 
+/// A document, with the syntax errors told of the definitions left out of it
+struct Read {
+    doc: ast::Document,
+    /// The text of those left out
+    broken: Vec<String>,
+}
+
+/// The document of a text: all of it, or the definitions that read when some do not
+fn read(path: &Path, text: &str, index: &LineIndex, out: &mut Vec<Diagnostic>) -> Read {
+    let errors = match ast::Document::parse(text, path) {
+        Ok(doc) => return Read { doc, broken: vec![] },
+        Err(with) => with,
+    };
+    let mut broken = vec![];
+    let mut parts = vec![];
+    for r in crate::chunks::of(text) {
+        if let Err(with) = ast::Document::parse(&text[r.clone()], path) {
+            if let Some(file) = with.partial.sources.keys().next().copied() {
+                to_lsp(&with.errors, file, r.start, index, None, out);
+            }
+            broken.push(r);
+            parts.extend(with.partial.definitions.into_iter().filter(|d| d.is_executable_definition()));
+        }
+    }
+    if !broken.is_empty() && !out.is_empty() {
+        if let Ok(mut doc) = ast::Document::parse(crate::chunks::without(text, &broken), path) {
+            // what did read of them: a fragment for those that use it, a use of one.  They are of
+            // another file for the checks, so that nothing is told of them
+            if !doc.definitions.is_empty() {
+                doc.definitions.extend(parts);
+            }
+            return Read { doc, broken: broken.into_iter().map(|r| text[r].to_string()).collect() };
+        }
+    }
+    // the errors are of none of them alone: as the whole has them, and nothing else is told
+    out.clear();
+    if let Some(file) = errors.partial.sources.keys().next().copied() {
+        to_lsp(&errors.errors, file, 0, index, None, out);
+    }
+    Read { doc: ast::Document::new(), broken: vec![text.to_string()] }
+}
+
+/// Whether a problem may come of what was left out: a fragment that is there, one used there
+fn of_the_broken(message: &str, broken: &[String]) -> bool {
+    let name = message.split('`').nth(1).unwrap_or("");
+    let has = |before: &str| {
+        broken.iter().any(|t| {
+            let words: Vec<&str> = t.split(|c: char| c.is_whitespace() || c == '{').collect();
+            words.windows(2).any(|w| w[0] == before && w[1] == name)
+        })
+    };
+    (message.starts_with("cannot find fragment `") && has("fragment"))
+        || (message.starts_with("fragment `") && message.contains("must be used") && !broken.is_empty())
+}
+
 /// The problems of the file at `path` of text `text`
 pub fn of_file(ws: &Workspace, path: &Path, text: &str) -> Vec<Diagnostic> {
     let index = LineIndex::new(text);
     let mut out = Vec::new();
-    let (mut doc, syntax) = match ast::Document::parse(text, path) {
-        Ok(doc) => (doc, None),
-        Err(with) => (with.partial, Some(with.errors)),
-    };
+    let Read { mut doc, broken } = read(path, text, &index, &mut out);
+    if doc.definitions.is_empty() {
+        return out;
+    }
     let Some(file) = doc.sources.keys().next().copied() else { return out };
-    // a text that does not read: its syntax alone, the rest would be what is missing
-    if let Some(errors) = syntax {
-        to_lsp(&errors, file, &index, None, &mut out);
-        return out;
-    }
     // a file of a schema is no queries: only whether it reads
-    if !doc.definitions.is_empty() && doc.definitions.iter().all(|d| !d.is_executable_definition()) {
+    if doc.definitions.iter().all(|d| !d.is_executable_definition()) {
         return out;
     }
+    let mut found = Vec::new();
+    let tell = |found: Vec<Diagnostic>, mut out: Vec<Diagnostic>| {
+        // a selection of names that are none is empty for apollo-compiler, and told once more
+        let unknown: Vec<Range> = found
+            .iter()
+            .filter(|d| d.message.contains(" does not have a field `") || d.message.starts_with("cannot find fragment `"))
+            .map(|d| d.range)
+            .collect();
+        let again = |d: &Diagnostic| {
+            d.message.ends_with("must have a subselection set")
+                && unknown.iter().any(|r| d.range.start <= r.start && r.end <= d.range.end)
+        };
+        out.extend(found.into_iter().filter(|d| !again(d) && !of_the_broken(&d.message, &broken)));
+        out
+    };
     let Some(schema) = ws.schema.as_ref() else {
         if let Err(errors) = doc.validate_standalone_executable() {
-            to_lsp(&errors, file, &index, None, &mut out);
+            to_lsp(&errors, file, 0, &index, None, &mut found);
         }
-        return out;
+        return tell(found, out);
     };
     // the fragments of the other files that this one has not
     let own: HashSet<String> = doc
@@ -84,7 +153,7 @@ pub fn of_file(ws: &Workspace, path: &Path, text: &str) -> Vec<Diagnostic> {
         }
     }
     if let Err(with) = doc.to_executable_validate(schema) {
-        to_lsp(&with.errors, file, &index, Some((schema, &doc)), &mut out);
+        to_lsp(&with.errors, file, 0, &index, Some((schema, &doc)), &mut found);
     }
-    out
+    tell(found, out)
 }

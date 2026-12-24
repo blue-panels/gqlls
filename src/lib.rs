@@ -1,3 +1,4 @@
+pub mod chunks;
 pub mod complete;
 pub mod conditions;
 pub mod cst;
@@ -9,6 +10,7 @@ pub mod operation;
 pub mod schema;
 pub mod server;
 pub mod suggest;
+pub mod symbols;
 pub mod text;
 pub mod typeedit;
 pub mod values;

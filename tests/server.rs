@@ -302,3 +302,25 @@ fn an_sdl_with_what_it_does_not_define() {
     c.notify("gqlls/reloadSchema", json!({"schema": "api/shop.graphqls"}));
     assert_eq!(messages(&c.diagnostics(&uri)).len(), 1);
 }
+
+#[test]
+fn a_broken_definition_hides_none_of_the_others() {
+    let dir = project("broken", &[("schema.graphql", SDL)]);
+    let mut c = Client::start(&dir, json!({}));
+    let uri = format!("file://{}/q.graphql", dir.display());
+    // no brace at the end of the first; its fragment is used by it alone, the next has an error of
+    // its own, the last uses a fragment that does not read
+    let text = "query A {\n  orders { ...F\n\nquery B { orders { custmer } }\n\
+                fragment F on Order { id }\nquery C { orders { ...G } }\nfragment G on Order { id(\n";
+    c.open(&uri, text);
+    let d = c.diagnostics(&uri);
+    let lines: Vec<u64> = d.iter().map(|d| d["range"]["start"]["line"].as_u64().unwrap()).collect();
+    let m = messages(&d);
+    assert!(m.contains(&"type `Order` does not have a field `custmer`. Did you mean `customer`?".to_string()), "{m:?}");
+    assert_eq!(m.iter().filter(|m| !m.starts_with("syntax error")).count(), 1, "{m:?}");
+    assert!(lines.iter().all(|l| [0, 1, 3, 6].contains(l)), "{lines:?} {m:?}");
+
+    let s = c.request("textDocument/documentSymbol", json!({"textDocument": {"uri": uri}}));
+    let names: Vec<&str> = s.as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["A", "B", "F", "C", "G"]);
+}
