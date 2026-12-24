@@ -8,7 +8,7 @@ use gqlls::workspace::Workspace;
 fn workspace() -> Workspace {
     let path = format!("{}/tests/fixtures/countries.json", env!("CARGO_MANIFEST_DIR"));
     let json = std::fs::read_to_string(&path).unwrap();
-    Workspace { schema: Some(introspection::read(&json, &path).unwrap()), ..Workspace::default() }
+    Workspace::new(Some(introspection::read(&json, &path).unwrap()), None)
 }
 
 const CONTINENTS: &str = "query A($filter: ContinentFilterInput) { continents(filter: $filter) { code } }";

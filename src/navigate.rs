@@ -101,7 +101,7 @@ pub fn hover(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Option<(
             with_description(format!("${name}: {ty}"), None)
         }
         K::FRAGMENT_NAME => {
-            let (_, on) = fragment(ws, path, &root, &name)?;
+            let (_, on) = fragment(ws, path, text, &name)?;
             with_description(format!("fragment {name} on {on}"), None)
         }
         K::DIRECTIVE => {
@@ -122,46 +122,16 @@ fn variable_definition(node: &SyntaxNode, name: &str) -> Option<SyntaxNode> {
     })
 }
 
-/// A fragment definition of a tree by name: its node
-fn fragment_in(root: &SyntaxNode, name: &str) -> Option<SyntaxNode> {
-    root.descendants().filter(|n| n.kind() == K::FRAGMENT_DEFINITION).find(|f| {
-        f.children().find(|c| c.kind() == K::FRAGMENT_NAME).and_then(|n| cst::name_of(&n)).as_deref() == Some(name)
-    })
-}
-
-fn condition(f: &SyntaxNode) -> Option<String> {
-    let tc = f.children().find(|c| c.kind() == K::TYPE_CONDITION)?;
-    cst::name_of(&tc.children().find(|c| c.kind() == K::NAMED_TYPE)?)
-}
-
 /// A fragment by name: in the file, else in another of the project; its location and its type
-fn fragment(ws: &Workspace, path: &Path, root: &SyntaxNode, name: &str) -> Option<(Location, String)> {
-    let found = |file: &Path, text: &str, tree: &SyntaxNode| -> Option<(Location, String)> {
-        let f = fragment_in(tree, name)?;
-        let n = f.children().find(|c| c.kind() == K::FRAGMENT_NAME)?;
-        let index = LineIndex::new(text);
-        let range = Range::new(
-            index.position(n.text_range().start().into()),
-            index.position(n.text_range().end().into()),
-        );
-        let uri = path_uri(file).parse().ok()?;
-        Some((Location { uri, range }, condition(&f).unwrap_or_default()))
-    };
-    let text = ws.text_of(path).unwrap_or_else(|| root.text().to_string());
-    if let Some(hit) = found(path, &text, root) {
-        return Some(hit);
-    }
-    for other in ws.files() {
-        if other == path {
-            continue;
-        }
-        let Some(text) = ws.text_of(&other) else { continue };
-        let tree = cst::tree(&text);
-        if let Some(hit) = found(&other, &text, &tree) {
-            return Some(hit);
-        }
-    }
-    None
+fn fragment(ws: &Workspace, path: &Path, text: &str, name: &str) -> Option<(Location, String)> {
+    let index = ws.index(path, text);
+    let places = index.places(name);
+    let (doc, f) = places.iter().find(|(d, _)| d.path == path).or(places.first())?;
+    let n = f.node.children().find(|c| c.kind() == K::FRAGMENT_NAME)?;
+    let lines = LineIndex::new(&doc.text);
+    let at = |offset: rowan::TextSize| lines.position(f.base + usize::from(offset));
+    let range = Range::new(at(n.text_range().start()), at(n.text_range().end()));
+    Some((Location { uri: path_uri(&doc.path).parse().ok()?, range }, f.on.clone()))
 }
 
 /// Where the name at a byte offset is defined
@@ -171,7 +141,7 @@ pub fn definition(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Opt
     let node = owner(&token)?;
     let name = token.text().to_string();
     match node.kind() {
-        K::FRAGMENT_NAME => fragment(ws, path, &root, &name).map(|(l, _)| l),
+        K::FRAGMENT_NAME => fragment(ws, path, text, &name).map(|(l, _)| l),
         K::VARIABLE => {
             let def = variable_definition(&node, &name)?;
             let var = def.children().find(|c| c.kind() == K::VARIABLE)?;
@@ -194,7 +164,7 @@ pub fn references(ws: &Workspace, path: &Path, text: &str, offset: usize, declar
     let Some(node) = owner(&token) else { return vec![] };
     let name = token.text().to_string();
     let mut out = Vec::new();
-    let mut collect = |file: &Path, text: &str, under: &SyntaxNode, kind: apollo_parser::SyntaxKind| {
+    let mut collect = |file: &Path, text: &str, base: usize, under: &SyntaxNode, kind: apollo_parser::SyntaxKind| {
         let Ok(uri) = path_uri(file).parse::<lsp_types::Uri>() else { return };
         let index = LineIndex::new(text);
         let of_definition = if kind == K::VARIABLE { K::VARIABLE_DEFINITION } else { K::FRAGMENT_DEFINITION };
@@ -202,8 +172,8 @@ pub fn references(ws: &Workspace, path: &Path, text: &str, offset: usize, declar
             let defined = n.parent().is_some_and(|p| p.kind() == of_definition);
             if cst::name_of(&n).as_deref() == Some(&name) && (declaration || !defined) {
                 let range = Range::new(
-                    index.position(n.text_range().start().into()),
-                    index.position(n.text_range().end().into()),
+                    index.position(base + usize::from(n.text_range().start())),
+                    index.position(base + usize::from(n.text_range().end())),
                 );
                 out.push(Location { uri: uri.clone(), range });
             }
@@ -212,14 +182,15 @@ pub fn references(ws: &Workspace, path: &Path, text: &str, offset: usize, declar
     match node.kind() {
         K::VARIABLE => {
             if let Some(op) = cst::definition_of(&node) {
-                collect(path, text, &op, K::VARIABLE);
+                collect(path, text, 0, &op, K::VARIABLE);
             }
         }
         K::FRAGMENT_NAME => {
-            collect(path, text, &root, K::FRAGMENT_NAME);
-            for other in ws.files().into_iter().filter(|p| p != path) {
-                if let Some(text) = ws.text_of(&other) {
-                    collect(&other, &text, &cst::tree(&text), K::FRAGMENT_NAME);
+            let index = ws.index(path, text);
+            let (own, others): (Vec<_>, Vec<_>) = index.documents.iter().partition(|d| d.path == path);
+            for d in own.into_iter().chain(others) {
+                for (base, tree) in &d.trees {
+                    collect(&d.path, &d.text, *base, tree, K::FRAGMENT_NAME);
                 }
             }
         }

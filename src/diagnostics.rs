@@ -1,12 +1,14 @@
 //! The problems of a file of queries: its syntax, and, with a schema, the rules of GraphQL by it.
 //!
-//! The file is checked together with the fragments of the other files of the project, as a
-//! client sends an operation with the fragments it needs; only the problems in the file itself
-//! are told, a fragment of another file not being used there being none.
+//! The file is checked together with the fragments it needs of the other files of the project, as
+//! a client sends an operation; only the problems in the file itself are told.  A fragment that an
+//! operation of another file uses is a used one, and one that is in two files is told where it is
+//! spread, as gqlls/operation would refuse it.
 //!
 //! A definition that does not read has its syntax told and is left out; the others are checked all
 //! the same (chunks.rs).
 
+use crate::cst::{self, K};
 use crate::text::LineIndex;
 use crate::workspace::Workspace;
 use apollo_compiler::{Schema, ast};
@@ -18,6 +20,16 @@ use std::collections::HashSet;
 use std::path::Path;
 
 const SOURCE: &str = "gqlls";
+
+fn problem(range: Range, message: String) -> Diagnostic {
+    Diagnostic {
+        range,
+        severity: Some(DiagnosticSeverity::ERROR),
+        source: Some(SOURCE.to_string()),
+        message,
+        ..Diagnostic::default()
+    }
+}
 
 /// The problems of `list` in `file`; by the schema, the names that may have been meant with them
 fn to_lsp(
@@ -39,27 +51,15 @@ fn to_lsp(
             Some((schema, doc)) => crate::suggest::with_names(message, schema, doc),
             None => message,
         };
-        out.push(Diagnostic {
-            range,
-            severity: Some(DiagnosticSeverity::ERROR),
-            source: Some(SOURCE.to_string()),
-            message,
-            ..Diagnostic::default()
-        });
+        out.push(problem(range, message));
     }
 }
 
-/// A document, with the syntax errors told of the definitions left out of it
-struct Read {
-    doc: ast::Document,
-    /// The text of those left out
-    broken: Vec<String>,
-}
-
-/// The document of a text: all of it, or the definitions that read when some do not
-fn read(path: &Path, text: &str, index: &LineIndex, out: &mut Vec<Diagnostic>) -> Read {
+/// The document of a text: all of it, or the definitions that read when some do not, the syntax
+/// errors of those told
+fn read(path: &Path, text: &str, index: &LineIndex, out: &mut Vec<Diagnostic>) -> ast::Document {
     let errors = match ast::Document::parse(text, path) {
-        Ok(doc) => return Read { doc, broken: vec![] },
+        Ok(doc) => return doc,
         Err(with) => with,
     };
     let mut broken = vec![];
@@ -80,7 +80,7 @@ fn read(path: &Path, text: &str, index: &LineIndex, out: &mut Vec<Diagnostic>) -
             if !doc.definitions.is_empty() {
                 doc.definitions.extend(parts);
             }
-            return Read { doc, broken: broken.into_iter().map(|r| text[r].to_string()).collect() };
+            return doc;
         }
     }
     // the errors are of none of them alone: as the whole has them, and nothing else is told
@@ -88,27 +88,14 @@ fn read(path: &Path, text: &str, index: &LineIndex, out: &mut Vec<Diagnostic>) -
     if let Some(file) = errors.partial.sources.keys().next().copied() {
         to_lsp(&errors.errors, file, 0, index, None, out);
     }
-    Read { doc: ast::Document::new(), broken: vec![text.to_string()] }
-}
-
-/// Whether a problem may come of what was left out: a fragment that is there, one used there
-fn of_the_broken(message: &str, broken: &[String]) -> bool {
-    let name = message.split('`').nth(1).unwrap_or("");
-    let has = |before: &str| {
-        broken.iter().any(|t| {
-            let words: Vec<&str> = t.split(|c: char| c.is_whitespace() || c == '{').collect();
-            words.windows(2).any(|w| w[0] == before && w[1] == name)
-        })
-    };
-    (message.starts_with("cannot find fragment `") && has("fragment"))
-        || (message.starts_with("fragment `") && message.contains("must be used") && !broken.is_empty())
+    ast::Document::new()
 }
 
 /// The problems of the file at `path` of text `text`
 pub fn of_file(ws: &Workspace, path: &Path, text: &str) -> Vec<Diagnostic> {
     let index = LineIndex::new(text);
     let mut out = Vec::new();
-    let Read { mut doc, broken } = read(path, text, &index, &mut out);
+    let mut doc = read(path, text, &index, &mut out);
     if doc.definitions.is_empty() {
         return out;
     }
@@ -117,43 +104,65 @@ pub fn of_file(ws: &Workspace, path: &Path, text: &str) -> Vec<Diagnostic> {
     if doc.definitions.iter().all(|d| !d.is_executable_definition()) {
         return out;
     }
-    let mut found = Vec::new();
-    let tell = |found: Vec<Diagnostic>, mut out: Vec<Diagnostic>| {
-        // a selection of names that are none is empty for apollo-compiler, and told once more
-        let unknown: Vec<Range> = found
-            .iter()
-            .filter(|d| d.message.contains(" does not have a field `") || d.message.starts_with("cannot find fragment `"))
-            .map(|d| d.range)
-            .collect();
-        let again = |d: &Diagnostic| {
-            d.message.ends_with("must have a subselection set")
-                && unknown.iter().any(|r| d.range.start <= r.start && r.end <= d.range.end)
-        };
-        out.extend(found.into_iter().filter(|d| !again(d) && !of_the_broken(&d.message, &broken)));
-        out
-    };
-    let Some(schema) = ws.schema.as_ref() else {
-        if let Err(errors) = doc.validate_standalone_executable() {
-            to_lsp(&errors, file, 0, &index, None, &mut found);
-        }
-        return tell(found, out);
-    };
-    // the fragments of the other files that this one has not
+    // the fragments of the other files that this one needs
+    let project = ws.index(path, text);
     let own: HashSet<String> = doc
         .definitions
         .iter()
         .filter_map(|d| d.as_fragment_definition().map(|f| f.name.to_string()))
         .collect();
-    let mut seen = HashSet::new();
-    for (_, d) in ws.fragments_except(path) {
-        if let Some(f) = d.as_fragment_definition() {
-            if !own.contains(f.name.as_str()) && seen.insert(f.name.to_string()) {
-                doc.definitions.push(d);
+    let Some(this) = project.documents.iter().find(|d| d.path == path) else { return out };
+    let spread = this.used.iter().chain(this.fragments.iter().flat_map(|f| &f.spreads)).cloned();
+    let mut needed: Vec<String> = project.reached(spread.collect()).into_iter().collect();
+    needed.sort();
+    for name in needed.iter().filter(|n| !own.contains(n.as_str())) {
+        if let Some(d) = project.places(name).iter().find_map(|(_, f)| f.ast.clone()) {
+            doc.definitions.push(d);
+        }
+    }
+
+    let mut found = Vec::new();
+    match ws.schema.as_ref() {
+        None => {
+            if let Err(errors) = doc.validate_standalone_executable() {
+                to_lsp(&errors, file, 0, &index, None, &mut found);
+            }
+        }
+        Some(schema) => {
+            if let Err(with) = doc.to_executable_validate(schema) {
+                to_lsp(&with.errors, file, 0, &index, Some((schema, &doc)), &mut found);
             }
         }
     }
-    if let Err(with) = doc.to_executable_validate(schema) {
-        to_lsp(&with.errors, file, 0, &index, Some((schema, &doc)), &mut found);
+    // a selection of names that are none is empty for apollo-compiler, and told once more
+    let unknown: Vec<Range> = found
+        .iter()
+        .filter(|d| d.message.contains(" does not have a field `") || d.message.starts_with("cannot find fragment `"))
+        .map(|d| d.range)
+        .collect();
+    let again = |d: &Diagnostic| {
+        d.message.ends_with("must have a subselection set")
+            && unknown.iter().any(|r| d.range.start <= r.start && r.end <= d.range.end)
+    };
+    // what the compiler does not see: a fragment that is there and does not read, a use of one in
+    // another file
+    let known = |d: &Diagnostic| {
+        let name = d.message.split('`').nth(1).unwrap_or("");
+        (d.message.starts_with("cannot find fragment `") && !project.places(name).is_empty())
+            || (d.message.starts_with("fragment `") && d.message.contains("must be used") && project.is_used(name))
+    };
+    out.extend(found.iter().filter(|d| !again(d) && !known(d)).cloned());
+
+    // the fragments of two meanings, where they are spread
+    for (base, tree) in &this.trees {
+        for n in tree.descendants().filter(|n| n.kind() == K::FRAGMENT_SPREAD) {
+            let Some(n) = n.children().find(|c| c.kind() == K::FRAGMENT_NAME) else { continue };
+            let Some(message) = cst::name_of(&n).and_then(|name| project.conflict(&name, ws.root.as_deref())) else {
+                continue;
+            };
+            let at = |o: rowan::TextSize| index.position(base + usize::from(o));
+            out.push(problem(Range::new(at(n.text_range().start()), at(n.text_range().end())), message));
+        }
     }
-    tell(found, out)
+    out
 }

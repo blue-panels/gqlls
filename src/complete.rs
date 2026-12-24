@@ -319,7 +319,7 @@ fn values(schema: &Schema, ty: Option<&ast::Type>, node: &SyntaxNode) -> Vec<Com
 
 /// The fragments of the file and of the files beside it that may be spread in a set of type
 /// `parent`, then `on`
-fn spreads(ws: &Workspace, schema: &Schema, path: &Path, root: &SyntaxNode, parent: Option<&str>) -> Vec<CompletionItem> {
+fn spreads(ws: &Workspace, schema: &Schema, path: &Path, text: &str, parent: Option<&str>) -> Vec<CompletionItem> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut add = |name: &str, on: &str| {
@@ -327,20 +327,12 @@ fn spreads(ws: &Workspace, schema: &Schema, path: &Path, root: &SyntaxNode, pare
             out.push(item(name, CompletionItemKind::REFERENCE, Some(format!("on {on}")), None));
         }
     };
-    for f in root.descendants().filter(|n| n.kind() == K::FRAGMENT_DEFINITION) {
-        let name = f.children().find(|c| c.kind() == K::FRAGMENT_NAME).and_then(|n| cst::name_of(&n));
-        let on = f
-            .children()
-            .find(|c| c.kind() == K::TYPE_CONDITION)
-            .and_then(|tc| tc.children().find(|c| c.kind() == K::NAMED_TYPE))
-            .and_then(|n| cst::name_of(&n));
-        if let (Some(name), Some(on)) = (name, on) {
-            add(&name, &on);
-        }
-    }
-    for (_, d) in ws.fragments_except(path) {
-        if let Some(f) = d.as_fragment_definition() {
-            add(&f.name, &f.type_condition);
+    // those of the file first
+    let index = ws.index(path, text);
+    let (own, others): (Vec<_>, Vec<_>) = index.documents.iter().partition(|d| d.path == path);
+    for f in own.into_iter().chain(others).flat_map(|d| &d.fragments) {
+        if !f.on.is_empty() {
+            add(&f.name, &f.on);
         }
     }
     out.push(item("on", CompletionItemKind::KEYWORD, None, None));
@@ -492,7 +484,7 @@ pub fn at(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Vec<Complet
         K::SPREAD => {
             let set = set_around(&before, offset);
             let ty = set.as_ref().and_then(|s| cst::selection_type(schema, s));
-            return spreads(ws, schema, path, &root, ty.as_deref());
+            return spreads(ws, schema, path, text, ty.as_deref());
         }
         K::on_KW => {
             let in_inline = parent.as_ref().and_then(|p| p.parent()).is_some_and(|p| p.kind() == K::INLINE_FRAGMENT);

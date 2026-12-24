@@ -105,8 +105,8 @@ impl Server {
 
     /// The problems of an open file, told to the client
     fn publish(&self, path: &PathBuf) {
-        let Some(text) = self.ws.open.get(path) else { return };
-        let diagnostics = diagnostics::of_file(&self.ws, path, text);
+        let Some(doc) = self.ws.opened().find(|d| d.path == *path) else { return };
+        let diagnostics = diagnostics::of_file(&self.ws, path, &doc.text);
         let uri = crate::workspace::path_uri(path);
         let Ok(uri) = uri.parse() else { return };
         self.notify(
@@ -116,7 +116,7 @@ impl Server {
     }
 
     fn publish_all(&self) {
-        let paths: Vec<PathBuf> = self.ws.open.keys().cloned().collect();
+        let paths: Vec<PathBuf> = self.ws.opened().map(|d| d.path.clone()).collect();
         for p in &paths {
             self.publish(p);
         }
@@ -146,7 +146,7 @@ impl Server {
                     path_of(params),
                     params.get("textDocument").and_then(|d| d.get("text")).and_then(Value::as_str),
                 ) {
-                    self.ws.open.insert(path.clone(), text.to_string());
+                    self.ws.put(path, text.to_string());
                     // a fragment of it may be of the others
                     self.publish_all();
                 }
@@ -160,13 +160,13 @@ impl Server {
                     .and_then(|c| c.get("text"))
                     .and_then(Value::as_str);
                 if let (Some(path), Some(text)) = (path_of(params), text) {
-                    self.ws.open.insert(path, text.to_string());
+                    self.ws.put(path, text.to_string());
                     self.publish_all();
                 }
             }
             "textDocument/didClose" => {
                 if let Some(path) = path_of(params) {
-                    self.ws.open.remove(&path);
+                    self.ws.close(&path);
                     if let Ok(uri) = crate::workspace::path_uri(&path).parse() {
                         self.notify(
                             lsp_types::notification::PublishDiagnostics::METHOD,
@@ -208,6 +208,7 @@ impl Server {
 
     fn run(&mut self) -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
         while let Ok(message) = self.connection.receiver.recv() {
+            self.ws.look_again();
             match message {
                 Message::Request(req) => {
                     if self.connection.handle_shutdown(&req)? {
@@ -365,7 +366,7 @@ pub fn serve() -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
     let (connection, io) = Connection::stdio();
     let caps = serde_json::to_value(capabilities())?;
     let init = connection.initialize(caps)?;
-    let mut ws = Workspace { root: root_of(&init), ..Workspace::default() };
+    let mut ws = Workspace::new(None, root_of(&init));
     if let Some(opts) = init.get("initializationOptions") {
         if let Some(path) = opts.get("schema").and_then(schema_path) {
             ws.set_schema_path(path);

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 fn workspace(root: Option<PathBuf>) -> Workspace {
     let path = format!("{}/tests/fixtures/roots.json", env!("CARGO_MANIFEST_DIR"));
     let json = std::fs::read_to_string(&path).unwrap();
-    Workspace { schema: Some(introspection::read(&json, &path).unwrap()), root, ..Workspace::default() }
+    Workspace::new(Some(introspection::read(&json, &path).unwrap()), root)
 }
 
 fn dir(name: &str, files: &[(&str, &str)]) -> PathBuf {

@@ -122,6 +122,18 @@ pub fn of(text: &str) -> Vec<Range<usize>> {
         .collect()
 }
 
+/// The names after `...` in a text, in their order, but `on`
+pub fn spreads(text: &str) -> Vec<String> {
+    let tokens = scan(text);
+    let dot = T::Other(b'.');
+    tokens
+        .windows(4)
+        .filter(|w| w[0].0 == dot && w[1].0 == dot && w[2].0 == dot && w[3].0 == T::Name)
+        .map(|w| text[w[3].1.clone()].to_string())
+        .filter(|n| n != "on")
+        .collect()
+}
+
 /// The text with these ranges blank, all else at its place
 pub fn without(text: &str, ranges: &[Range<usize>]) -> String {
     let mut bytes = text.as_bytes().to_vec();

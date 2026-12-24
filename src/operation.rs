@@ -26,6 +26,7 @@
 //! when none is missing, when the JSON does not read, or while the definitions are being written.
 
 use crate::cst::{self, K};
+use crate::project::{Document, Fragment, Index, spreads};
 use crate::text::LineIndex;
 use crate::workspace::{Workspace, path_uri};
 use apollo_compiler::Schema;
@@ -36,7 +37,8 @@ use lsp_types::{CompletionItem, CompletionItemKind};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::rc::Rc;
 
 pub const OPERATION: &str = "gqlls/operation";
 pub const VARIABLES: &str = "gqlls/variables";
@@ -62,23 +64,43 @@ pub struct Operation {
     pub variables: Map<String, Value>,
 }
 
-/// A definition of a file: its node and the file it is in, with the text
-struct Def<'a> {
-    node: SyntaxNode,
-    path: &'a Path,
-    text: &'a str,
-}
+/// A fragment an operation needs, with its document
+type Needed<'a> = (&'a Document, &'a Fragment);
 
-fn fragment_name(f: &SyntaxNode) -> Option<String> {
-    f.children().find(|c| c.kind() == K::FRAGMENT_NAME).and_then(|n| cst::name_of(&n))
-}
-
-/// The names of the fragments a node spreads, in their order
-fn spreads(node: &SyntaxNode) -> Vec<String> {
-    node.descendants()
-        .filter(|n| n.kind() == K::FRAGMENT_SPREAD)
-        .filter_map(|s| s.children().find(|c| c.kind() == K::FRAGMENT_NAME).and_then(|n| cst::name_of(&n)))
-        .collect()
+/// The fragment of a name and those it needs, before it; `trail`, those it is needed by
+fn visit<'a>(
+    name: &str,
+    operation: &str,
+    trail: &mut Vec<String>,
+    index: &'a Index,
+    done: &mut HashSet<String>,
+    order: &mut Vec<Needed<'a>>,
+) -> Result<(), String> {
+    if done.contains(name) {
+        return Ok(());
+    }
+    if trail.iter().any(|t| t == name) {
+        return Err(format!("The fragments go round: {} -> {name}", trail.join(" -> ")));
+    }
+    let places = index.places(name);
+    let (doc, f) = match places.as_slice() {
+        [] => return Err(format!("No fragment {name} (of {})", trail.last().map(String::as_str).unwrap_or(operation))),
+        [one] => *one,
+        [a, b, ..] => {
+            let place = |(d, f): &(&Rc<Document>, &Fragment)| {
+                format!("{}:{}", d.path.display(), LineIndex::new(&d.text).position(f.offset()).line + 1)
+            };
+            return Err(format!("The fragment {name} is twice: {} and {}", place(a), place(b)));
+        }
+    };
+    trail.push(name.to_string());
+    for s in &f.spreads {
+        visit(s, operation, trail, index, done, order)?;
+    }
+    trail.pop();
+    done.insert(name.to_string());
+    order.push((doc, f));
+    Ok(())
 }
 
 fn operations(root: &SyntaxNode) -> Vec<SyntaxNode> {
@@ -200,82 +222,24 @@ pub fn operation(
     let root = cst::tree(text);
     let op = find_operation(&root, offset, range)?;
 
-    // the fragments: of the file, then of the others; one name in two places is an error
-    let others: Vec<(PathBuf, String)> = ws
-        .files()
-        .into_iter()
-        .filter(|p| p != path)
-        .filter_map(|p| ws.text_of(&p).map(|t| (p, t)))
-        .collect();
-    let other_trees: Vec<SyntaxNode> = others.iter().map(|(_, t)| cst::tree(t)).collect();
-    let mut fragments: HashMap<String, Def> = HashMap::new();
-    let mut sources: Vec<(SyntaxNode, &Path, &str)> = Vec::new();
-    for f in root.descendants().filter(|n| n.kind() == K::FRAGMENT_DEFINITION) {
-        sources.push((f, path, text));
-    }
-    for (i, (p, t)) in others.iter().enumerate() {
-        for f in other_trees[i].descendants().filter(|n| n.kind() == K::FRAGMENT_DEFINITION) {
-            sources.push((f, p.as_path(), t.as_str()));
-        }
-    }
-    for (node, p, t) in sources {
-        let Some(name) = fragment_name(&node) else { continue };
-        if let Some(before) = fragments.get(&name) {
-            let line = |d: &Def| LineIndex::new(d.text).position(d.node.text_range().start().into()).line + 1;
-            let here = Def { node: node.clone(), path: p, text: t };
-            return Err(format!(
-                "The fragment {name} is twice: {}:{} and {}:{}",
-                before.path.display(),
-                line(before),
-                p.display(),
-                line(&here)
-            ));
-        }
-        fragments.insert(name, Def { node, path: p, text: t });
-    }
-
-    // those the operation needs, by their spreads and theirs, each once, in the order first named
-    let mut order: Vec<String> = Vec::new();
+    // those the operation needs, by their spreads and theirs, each once, in the order first named;
+    // one of them in two places is an error, two of another name are not its business
+    let index = ws.index(path, text);
+    let mut order: Vec<Needed> = Vec::new();
     let mut done: HashSet<String> = HashSet::new();
-    fn visit(
-        name: &str,
-        operation: &str,
-        trail: &mut Vec<String>,
-        fragments: &HashMap<String, Def>,
-        done: &mut HashSet<String>,
-        order: &mut Vec<String>,
-    ) -> Result<(), String> {
-        if done.contains(name) {
-            return Ok(());
-        }
-        if trail.iter().any(|t| t == name) {
-            return Err(format!("The fragments go round: {} -> {name}", trail.join(" -> ")));
-        }
-        let Some(f) = fragments.get(name) else {
-            return Err(format!("No fragment {name} (of {})", trail.last().map(String::as_str).unwrap_or(operation)));
-        };
-        trail.push(name.to_string());
-        for s in spreads(&f.node) {
-            visit(&s, operation, trail, fragments, done, order)?;
-        }
-        trail.pop();
-        done.insert(name.to_string());
-        order.push(name.to_string());
-        Ok(())
-    }
     let op_name = op.children().find(|c| c.kind() == K::NAME).map(|n| n.text().to_string());
     let shown = op_name.as_deref().unwrap_or("the operation");
     for s in spreads(&op) {
         // the operation is not of the trail: a fragment may have its name
-        visit(&s, shown, &mut vec![], &fragments, &mut done, &mut order)?;
+        visit(&s, shown, &mut vec![], &index, &mut done, &mut order)?;
     }
 
     // the query: the operation, then the fragments, each a piece of its file
     let mut query = String::new();
     let mut pieces = Vec::new();
-    let mut put = |node: &SyntaxNode, p: &Path, t: &str| {
+    let mut put = |node: &SyntaxNode, p: &Path, t: &str, base: usize| {
         let piece = node.text().to_string();
-        let start = LineIndex::new(t).position(node.text_range().start().into());
+        let start = LineIndex::new(t).position(base + usize::from(node.text_range().start()));
         if !query.is_empty() {
             query.push('\n');
         }
@@ -284,10 +248,9 @@ pub fn operation(
         query.push_str(&piece);
         pieces.push(Piece { uri: path_uri(p), line: start.line, character: start.character, query_line, lines });
     };
-    put(&op, path, text);
-    for name in &order {
-        let f = &fragments[name];
-        put(&f.node, f.path, f.text);
+    put(&op, path, text, 0);
+    for (doc, f) in &order {
+        put(&f.node, &doc.path, &doc.text, f.base);
     }
     let operation_type = op
         .children()

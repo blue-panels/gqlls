@@ -7,6 +7,7 @@ pub mod introspection;
 pub mod navigate;
 pub mod newvar;
 pub mod operation;
+pub mod project;
 pub mod schema;
 pub mod server;
 pub mod suggest;

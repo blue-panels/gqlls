@@ -5,12 +5,18 @@
 //! read from the disk, those open from the editor, as they are being edited.  A fragment of
 //! another file is known to the queries of every file, as a client that sends a query with the
 //! fragments it needs from the files beside it.
+//!
+//! What was read of a file is kept until it changes: an open one when the editor says so, one of
+//! the disk by its time and size, looked at once for a message of the client (`look_again`).
 
+use crate::project::{Document, Index};
 use apollo_compiler::Schema;
-use apollo_compiler::ast;
 use apollo_compiler::validation::Valid;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::SystemTime;
 
 /// The directories not looked into for files of GraphQL
 const SKIPPED: &[&str] = &["node_modules", "target", "build", "dist"];
@@ -27,13 +33,21 @@ pub struct Workspace {
     pub schema_error: Option<String>,
     /// What is wrong in the schema, taken all the same
     pub schema_note: Option<String>,
-    /// The text of the files the editor has open, by path
-    pub open: HashMap<PathBuf, String>,
+    /// The files the editor has open, by path
+    open: HashMap<PathBuf, Rc<Document>>,
+    /// Those of the disk, with the time and the size they had
+    read: RefCell<HashMap<PathBuf, (Option<SystemTime>, u64, Rc<Document>)>>,
+    /// The documents of the project as they were looked at last
+    index: RefCell<Option<Rc<Index>>>,
     /// The values the fields had in the responses the client has told of
     pub values: crate::values::Values,
 }
 
 impl Workspace {
+    pub fn new(schema: Option<Valid<Schema>>, root: Option<PathBuf>) -> Workspace {
+        Workspace { schema, root, ..Workspace::default() }
+    }
+
     /// The schema read again from its file: kept, or the reason why not, the one before kept
     pub fn load_schema(&mut self) {
         if self.schema_path.is_none() {
@@ -63,42 +77,75 @@ impl Workspace {
         });
     }
 
-    /// The text of a file: the editor's when it is open, else the disk's
-    pub fn text_of(&self, path: &Path) -> Option<String> {
-        self.open.get(path).cloned().or_else(|| std::fs::read_to_string(path).ok())
+    /// The file as the editor has it: opened, or changed
+    pub fn put(&mut self, path: PathBuf, text: String) {
+        self.open.insert(path.clone(), Rc::new(Document::read(&path, text)));
+        self.look_again();
     }
 
-    /// The files of GraphQL of the project and those open, sorted
-    pub fn files(&self) -> Vec<PathBuf> {
+    pub fn close(&mut self, path: &Path) {
+        self.open.remove(path);
+        self.look_again();
+    }
+
+    /// The files open in the editor
+    pub fn opened(&self) -> impl Iterator<Item = &Rc<Document>> {
+        self.open.values()
+    }
+
+    /// The files of the disk may have changed: they are looked at when they are needed next
+    pub fn look_again(&self) {
+        *self.index.borrow_mut() = None;
+    }
+
+    /// The text of a file: the editor's when it is open, else the disk's
+    pub fn text_of(&self, path: &Path) -> Option<String> {
+        self.open.get(path).map(|d| d.text.clone()).or_else(|| std::fs::read_to_string(path).ok())
+    }
+
+    /// A file of the disk, read when it is another than it was
+    fn from_disk(&self, path: &Path) -> Option<Rc<Document>> {
+        let meta = std::fs::metadata(path).ok()?;
+        let (time, size) = (meta.modified().ok(), meta.len());
+        if let Some((t, s, doc)) = self.read.borrow().get(path) {
+            if time.is_some() && *t == time && *s == size {
+                return Some(doc.clone());
+            }
+        }
+        let doc = Rc::new(Document::read(path, std::fs::read_to_string(path).ok()?));
+        self.read.borrow_mut().insert(path.to_path_buf(), (time, size, doc.clone()));
+        Some(doc)
+    }
+
+    /// The documents of the project and those open, in the order of their paths
+    fn project(&self) -> Rc<Index> {
+        if let Some(index) = self.index.borrow().as_ref() {
+            return index.clone();
+        }
         let mut files: Vec<PathBuf> = self.open.keys().cloned().collect();
         if let Some(root) = &self.root {
             walk(root, 0, &mut files);
         }
         files.sort();
         files.dedup();
-        files
+        self.read.borrow_mut().retain(|p, _| files.binary_search(p).is_ok());
+        let documents = files.iter().filter_map(|p| self.open.get(p).cloned().or_else(|| self.from_disk(p)));
+        let index = Rc::new(Index::new(documents.collect()));
+        *self.index.borrow_mut() = Some(index.clone());
+        index
     }
 
-    /// The fragments of the files of the project but `except`: each with the file it is in
-    pub fn fragments_except(&self, except: &Path) -> Vec<(PathBuf, ast::Definition)> {
-        let mut out = Vec::new();
-        for path in self.files() {
-            if path == except {
-                continue;
-            }
-            let Some(text) = self.text_of(&path) else { continue };
-            // a file that does not read gives the fragments that do
-            let doc = match ast::Document::parse(text, &path) {
-                Ok(doc) => doc,
-                Err(with) => with.partial,
-            };
-            for d in doc.definitions {
-                if matches!(d, ast::Definition::FragmentDefinition(_)) {
-                    out.push((path.clone(), d));
-                }
-            }
+    /// The project with the file at `path` of the text `text`
+    pub fn index(&self, path: &Path, text: &str) -> Rc<Index> {
+        let project = self.project();
+        if project.documents.iter().any(|d| d.path == path && d.text == text) {
+            return project;
         }
-        out
+        let mut documents: Vec<Rc<Document>> =
+            project.documents.iter().filter(|d| d.path != path).cloned().collect();
+        documents.push(Rc::new(Document::read(path, text.to_string())));
+        documents.sort_by(|a, b| a.path.cmp(&b.path));
+        Rc::new(Index::new(documents))
     }
 }
 

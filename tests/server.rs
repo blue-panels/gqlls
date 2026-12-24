@@ -324,3 +324,98 @@ fn a_broken_definition_hides_none_of_the_others() {
     let names: Vec<&str> = s.as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["A", "B", "F", "C", "G"]);
 }
+
+/// The messages of the files of a project, all of them open
+fn told(c: &mut Client, dir: &Path, files: &[(&str, &str)]) -> Vec<(String, Vec<String>)> {
+    for (name, text) in files {
+        c.open(&format!("file://{}/{name}", dir.display()), text);
+    }
+    c.request("textDocument/documentSymbol", json!({"textDocument": {"uri": "file:///none"}}));
+    files
+        .iter()
+        .map(|(name, _)| {
+            let uri = format!("file://{}/{name}", dir.display());
+            let last = c.seen.iter().rev().find(|m| {
+                m["method"] == "textDocument/publishDiagnostics" && m["params"]["uri"] == json!(uri)
+            });
+            (name.to_string(), messages(last.unwrap()["params"]["diagnostics"].as_array().unwrap()))
+        })
+        .collect()
+}
+
+#[test]
+fn fragments_over_the_files() {
+    let files = [
+        ("q.gql", "query A { orders { ...F } }\n"),
+        ("f.gql", "fragment F on Order { ...G }\n"),
+        ("g.gql", "fragment G on Order { id }\nfragment Idle on Order { id }\n"),
+    ];
+    for schema in [Some(SDL), None] {
+        let mut all = files.to_vec();
+        all.extend(schema.map(|s| ("schema.graphql", s)));
+        let dir = project(&format!("over-{}", schema.is_some()), &all);
+        let mut c = Client::start(&dir, json!({}));
+        let t = told(&mut c, &dir, &files);
+        assert_eq!(t[0].1, Vec::<String>::new());
+        assert_eq!(t[1].1, Vec::<String>::new());
+        assert_eq!(t[2].1, ["fragment `Idle` must be used in an operation"]);
+    }
+}
+
+#[test]
+fn a_fragment_in_two_files() {
+    let files = [
+        ("a.gql", "query A { orders { ...F } }\nquery B { orders { ...H } }\nquery C { orders { ...G } }\n"),
+        ("f.gql", "fragment F on Order { ...G }\nfragment H on Order { id }\n"),
+        ("g.gql", "\nfragment G on Order { id }\n"),
+        ("h.gql", "fragment G on Order { customer }\n"),
+        ("schema.graphql", SDL),
+    ];
+    let dir = project("twice", &files);
+    let mut c = Client::start(&dir, json!({}));
+    let t = told(&mut c, &dir, &files[..4]);
+    assert_eq!(
+        t[0].1,
+        [
+            "fragment `G`, which `F` uses, is defined more than once: g.gql:2, h.gql:1",
+            "fragment `G` is defined more than once: g.gql:2, h.gql:1"
+        ]
+    );
+    // gqlls/operation says the same of the same: A and C are refused, B goes
+    let uri = format!("file://{}/a.gql", dir.display());
+    let mut at = |line: u32| {
+        c.request("gqlls/operation", json!({"textDocument": {"uri": uri}, "position": {"line": line, "character": 3}}))
+    };
+    assert!(at(0)["error"]["message"].as_str().unwrap().starts_with("The fragment G is twice"));
+    assert_eq!(at(1)["operationName"], "B");
+    assert!(at(2)["error"]["message"].as_str().unwrap().starts_with("The fragment G is twice"));
+}
+
+#[test]
+fn an_unused_fragment_beside_a_broken_definition() {
+    let files = [("schema.graphql", SDL)];
+    let dir = project("unused", &files);
+    let mut c = Client::start(&dir, json!({}));
+    let text = "query A {\n  orders { ...F\n\nfragment F on Order { id }\nfragment Idle on Order { id }\n";
+    let t = told(&mut c, &dir, &[("q.gql", text)]);
+    let rest: Vec<&String> = t[0].1.iter().filter(|m| !m.starts_with("syntax error")).collect();
+    assert_eq!(rest, ["fragment `Idle` must be used in an operation"]);
+}
+
+#[test]
+fn a_file_of_the_disk_that_changes() {
+    let dir = project("disk", &[("schema.graphql", SDL), ("f.gql", "fragment F on Order { id }\n")]);
+    let mut c = Client::start(&dir, json!({}));
+    let uri = format!("file://{}/q.gql", dir.display());
+    c.open(&uri, "query A { orders { ...F } }\n");
+    assert_eq!(c.diagnostics(&uri), Vec::<Value>::new());
+    // of another size; then away
+    std::fs::write(dir.join("f.gql"), "fragment Other on Order { id }\n").unwrap();
+    c.drain();
+    c.change(&uri, 2, "query A { orders { ...F  } }\n");
+    assert!(messages(&c.diagnostics(&uri))[0].starts_with("cannot find fragment `F`"));
+    std::fs::write(dir.join("f.gql"), "fragment F on Order { id }\n").unwrap();
+    c.drain();
+    c.change(&uri, 3, "query A { orders { ...F } }\n");
+    assert_eq!(c.diagnostics(&uri), Vec::<Value>::new());
+}

@@ -10,7 +10,7 @@ use std::path::Path;
 fn countries() -> Workspace {
     let path = format!("{}/tests/fixtures/countries.json", env!("CARGO_MANIFEST_DIR"));
     let json = std::fs::read_to_string(&path).unwrap();
-    Workspace { schema: Some(introspection::read(&json, &path).unwrap()), ..Workspace::default() }
+    Workspace::new(Some(introspection::read(&json, &path).unwrap()), None)
 }
 
 fn at(ws: &Workspace, text: &str) -> Vec<CompletionItem> {
@@ -61,7 +61,7 @@ fn a_range_between_two_bounds() {
                type Item { price: Int }\n\
                input ItemFilter { price: IntFilter }\n\
                input IntFilter { eq: Int gte: Int lt: Int }\n";
-    let ws = Workspace { schema: Some(Schema::parse_and_validate(sdl, "s").unwrap()), ..Workspace::default() };
+    let ws = Workspace::new(Some(Schema::parse_and_validate(sdl, "s").unwrap()), None);
     let items = at(&ws, "{ items(filter: { | }) { price } }");
     let b = find(&items, "price: { between }");
     assert_eq!(b.insert_text.as_deref(), Some("price: { gte: $1, lt: $2 }"));

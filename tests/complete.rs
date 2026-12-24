@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 fn workspace(schema: &str, root: Option<PathBuf>) -> Workspace {
     let path = format!("{}/tests/fixtures/{schema}.json", env!("CARGO_MANIFEST_DIR"));
     let json = std::fs::read_to_string(&path).unwrap();
-    Workspace { schema: Some(introspection::read(&json, &path).unwrap()), root, ..Workspace::default() }
+    Workspace::new(Some(introspection::read(&json, &path).unwrap()), root)
 }
 
 /// The labels offered at the "|" of text
