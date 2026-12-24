@@ -4,7 +4,10 @@ version = "0.1.0"
 edition = "2024"
 description = "A language server of GraphQL: diagnostics, completion and hover by a schema read from its introspection"
 license = "GPL-3.0-or-later"
-rust-version = "1.85"
+rust-version = "1.88"
+repository = "https://github.com/blue-panels/gqlls"
+keywords = ["graphql", "lsp", "language-server"]
+categories = ["development-tools", "text-editors"]
 
 [dependencies]
 apollo-compiler = "1.34"
