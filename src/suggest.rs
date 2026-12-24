@@ -1,8 +1,6 @@
 //! "Did you mean": the names near one that is not in the schema.
-//!
-//! apollo-compiler tells what is wrong as a text alone, the names in it in backquotes; the test of
-//! this module has each of those texts, so that a new version that words them otherwise is seen.
 
+use crate::messages::{self, Problem};
 use apollo_compiler::Schema;
 use apollo_compiler::ast;
 use apollo_compiler::schema::ExtendedType;
@@ -78,34 +76,25 @@ fn arguments(schema: &Schema, of: &str) -> Vec<String> {
 
 /// The message of a problem, with the names that may have been meant
 pub fn with_names(message: String, schema: &Schema, doc: &ast::Document) -> String {
-    let quoted: Vec<&str> = message.split('`').skip(1).step_by(2).collect();
-    let one = quoted.first().copied().unwrap_or("");
-    let two = quoted.get(1).copied().unwrap_or("");
-    let names = if message.contains(" does not have a field `") {
-        near(two, fields(schema, one))
-    } else if message.starts_with("the argument `") && message.contains("` is not supported by `") {
-        near(one, arguments(schema, two))
-    } else if message.starts_with("cannot find type `") {
-        near(one, schema.types.keys().map(|n| n.to_string()))
-    } else if message.starts_with("cannot find directive `") {
-        near(one.trim_start_matches('@'), schema.directive_definitions.keys().map(|n| n.to_string()))
-            .into_iter()
-            .map(|n| format!("@{n}"))
-            .collect()
-    } else if message.starts_with("cannot find fragment `") {
-        near(
-            one,
-            doc.definitions.iter().filter_map(|d| d.as_fragment_definition()).map(|f| f.name.to_string()),
-        )
-    } else if message.starts_with("value `") && message.contains("` does not exist on `") {
-        match schema.types.get(two) {
-            Some(ExtendedType::Enum(e)) => near(one, e.values.keys().map(|n| n.to_string())),
-            _ => vec![],
+    let names = match messages::read(&message) {
+        Problem::UnknownField { ty, name } | Problem::UnknownInputField { ty, name } => near(name, fields(schema, ty)),
+        Problem::UnknownArgument { of, name } => near(name, arguments(schema, of)),
+        Problem::UnknownType(name) => near(name, schema.types.keys().map(|n| n.to_string())),
+        Problem::UnknownDirective(name) => {
+            near(name.trim_start_matches('@'), schema.directive_definitions.keys().map(|n| n.to_string()))
+                .into_iter()
+                .map(|n| format!("@{n}"))
+                .collect()
         }
-    } else if message.starts_with("field `") && message.contains("` does not exist on `") {
-        near(one, fields(schema, two))
-    } else {
-        vec![]
+        Problem::UnknownFragment(name) => near(
+            name,
+            doc.definitions.iter().filter_map(|d| d.as_fragment_definition()).map(|f| f.name.to_string()),
+        ),
+        Problem::UnknownValue { ty, name } => match schema.types.get(ty) {
+            Some(ExtendedType::Enum(e)) => near(name, e.values.keys().map(|n| n.to_string())),
+            _ => vec![],
+        },
+        _ => vec![],
     };
     let quoted: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
     match quoted.as_slice() {

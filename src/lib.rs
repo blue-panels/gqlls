@@ -4,6 +4,7 @@ pub mod conditions;
 pub mod cst;
 pub mod diagnostics;
 pub mod introspection;
+pub mod messages;
 pub mod navigate;
 pub mod newvar;
 pub mod operation;

@@ -9,6 +9,7 @@
 //! the same (chunks.rs).
 
 use crate::cst::{self, K};
+use crate::messages::{self, Problem};
 use crate::text::LineIndex;
 use crate::workspace::Workspace;
 use apollo_compiler::{Schema, ast};
@@ -137,21 +138,20 @@ pub fn of_file(ws: &Workspace, path: &Path, text: &str) -> Vec<Diagnostic> {
     // a selection of names that are none is empty for apollo-compiler, and told once more
     let unknown: Vec<Range> = found
         .iter()
-        .filter(|d| d.message.contains(" does not have a field `") || d.message.starts_with("cannot find fragment `"))
+        .filter(|d| {
+            matches!(messages::read(&d.message), Problem::UnknownField { .. } | Problem::UnknownFragment(_))
+        })
         .map(|d| d.range)
         .collect();
-    let again = |d: &Diagnostic| {
-        d.message.ends_with("must have a subselection set")
-            && unknown.iter().any(|r| d.range.start <= r.start && r.end <= d.range.end)
+    let left_out = |d: &Diagnostic| match messages::read(&d.message) {
+        Problem::NoSelection => unknown.iter().any(|r| d.range.start <= r.start && r.end <= d.range.end),
+        // what the compiler does not see: a fragment that is there and does not read, a use of one
+        // in another file
+        Problem::UnknownFragment(name) => !project.places(name).is_empty(),
+        Problem::UnusedFragment(name) => project.is_used(name),
+        _ => false,
     };
-    // what the compiler does not see: a fragment that is there and does not read, a use of one in
-    // another file
-    let known = |d: &Diagnostic| {
-        let name = d.message.split('`').nth(1).unwrap_or("");
-        (d.message.starts_with("cannot find fragment `") && !project.places(name).is_empty())
-            || (d.message.starts_with("fragment `") && d.message.contains("must be used") && project.is_used(name))
-    };
-    out.extend(found.iter().filter(|d| !again(d) && !known(d)).cloned());
+    out.extend(found.iter().filter(|d| !left_out(d)).cloned());
 
     // the fragments of two meanings, where they are spread
     for (base, tree) in &this.trees {
