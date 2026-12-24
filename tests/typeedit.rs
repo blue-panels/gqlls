@@ -1,5 +1,6 @@
 //! A type of the schema put into a file: its fields, a fragment of it, a query of it.
 
+use gqlls::newvar::Keep;
 use gqlls::introspection;
 use gqlls::typeedit::type_edit;
 
@@ -18,7 +19,7 @@ fn chosen(text: &str, ty: &str, mode: &str, fields: &[&str]) -> Result<String, S
     let fields: Vec<String> = fields.iter().map(|f| f.to_string()).collect();
     let offset = text.find('|').unwrap();
     let mut out = text.replacen('|', "", 1);
-    let edits = type_edit(&schema(), &out, offset, ty, mode, &fields, None)?;
+    let edits = type_edit(&schema(), &out, offset, ty, mode, &fields, None, Keep::InFile)?;
     for e in edits.edits {
         out.replace_range(e.from..e.to, &e.text);
     }
@@ -96,7 +97,7 @@ fn the_type_of_the_selection() {
 /// The operation of a root field, put into an empty file
 fn of_field(schema: &apollo_compiler::Schema, root: &str, field: &str, ty: &str, fields: &[&str]) -> Result<String, String> {
     let fields: Vec<String> = fields.iter().map(|f| f.to_string()).collect();
-    let edits = type_edit(schema, "", 0, ty, "query", &fields, Some((root, field)))?;
+    let edits = type_edit(schema, "", 0, ty, "query", &fields, Some((root, field)), Keep::InFile)?;
     Ok(edits.edits.into_iter().next().unwrap().text)
 }
 

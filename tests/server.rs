@@ -419,3 +419,21 @@ fn a_file_of_the_disk_that_changes() {
     c.change(&uri, 3, "query A { orders { ...F } }\n");
     assert_eq!(c.diagnostics(&uri), Vec::<Value>::new());
 }
+
+#[test]
+fn parameters_that_do_not_read_are_told() {
+    let dir = project("params", &[("schema.graphql", SDL)]);
+    let mut c = Client::start(&dir, json!({}));
+    for (method, params, word) in [
+        ("gqlls/typeAt", json!({"text": "{ orders { id } }"}), "offset"),
+        ("gqlls/typeEdit", json!({"text": "", "offset": -1, "type": "Order", "mode": "fragment"}), "-1"),
+        ("textDocument/hover", json!({"textDocument": {"uri": "file:///a"}}), "position"),
+    ] {
+        let r = c.request(method, params);
+        assert_eq!(r["error"]["code"], -32602, "{method}: {r}");
+        let message = r["error"]["message"].as_str().unwrap();
+        assert!(message.starts_with(method) && message.contains(word), "{message}");
+    }
+    // and the server goes on
+    assert_eq!(c.request("gqlls/typeAt", json!({"text": "{ orders { id } }", "offset": 12}))["type"], "Order");
+}

@@ -22,12 +22,14 @@
 
 use crate::diagnostics;
 use crate::workspace::{Workspace, uri_path};
-use lsp_server::{Connection, Message, Notification};
+use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
 use lsp_types::notification::Notification as _;
 use lsp_types::{
     PublishDiagnosticsParams, ServerCapabilities, TextDocumentSyncCapability, TextDocumentSyncKind,
 };
-use serde_json::Value;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::path::PathBuf;
 
 pub const RELOAD_SCHEMA: &str = "gqlls/reloadSchema";
@@ -56,13 +58,85 @@ fn capabilities() -> ServerCapabilities {
     }
 }
 
-/// The file and the byte offset of the textDocument and position of the params of a request
-fn file_offset(ws: &Workspace, params: &Value) -> Option<(PathBuf, String, usize)> {
-    let path = params.get("textDocument")?.get("uri")?.as_str().and_then(uri_path)?;
-    let position: lsp_types::Position = serde_json::from_value(params.get("position")?.clone()).ok()?;
-    let text = ws.text_of(&path)?;
-    let offset = crate::text::LineIndex::new(&text).offset(position);
-    Some((path, text, offset))
+/// A place in a file
+#[derive(Deserialize)]
+struct At {
+    #[serde(flatten)]
+    at: lsp_types::TextDocumentPositionParams,
+}
+
+impl At {
+    /// The path, the text and the byte offset; None when there is no such file
+    fn read(&self, ws: &Workspace) -> Option<(PathBuf, String, usize)> {
+        let path = uri_path(self.at.text_document.uri.as_str())?;
+        let text = ws.text_of(&path)?;
+        let offset = crate::text::LineIndex::new(&text).offset(self.at.position);
+        Some((path, text, offset))
+    }
+}
+
+#[derive(Deserialize)]
+struct OperationParams {
+    #[serde(flatten)]
+    at: At,
+    range: Option<lsp_types::Range>,
+}
+
+#[derive(Deserialize)]
+struct VariablesParams {
+    #[serde(flatten)]
+    at: At,
+    #[serde(default)]
+    variables: String,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default)]
+    asked: bool,
+}
+
+#[derive(Deserialize)]
+struct VariablesFillParams {
+    text: String,
+    offset: usize,
+    #[serde(default)]
+    variables: String,
+}
+
+#[derive(Deserialize)]
+struct TypeEditParams {
+    text: String,
+    offset: usize,
+    #[serde(rename = "type")]
+    ty: String,
+    mode: String,
+    #[serde(default)]
+    fields: Vec<String>,
+    root: Option<String>,
+    field: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TypeAtParams {
+    text: String,
+    offset: usize,
+}
+
+#[derive(Deserialize)]
+struct ResponseValuesParams {
+    query: String,
+    body: String,
+}
+
+/// The answer to a request: of its parameters read, or that they do not read
+fn answer<P: DeserializeOwned, R: Serialize>(req: Request, f: impl FnOnce(P) -> Result<R, String>) -> Response {
+    let fail = |id, code: ErrorCode, message| Response::new_err(id, code as i32, message);
+    match serde_json::from_value::<P>(req.params) {
+        Err(e) => fail(req.id, ErrorCode::InvalidParams, format!("{}: {e}", req.method)),
+        Ok(params) => match f(params) {
+            Ok(result) => Response::new_ok(req.id, result),
+            Err(message) => fail(req.id, ErrorCode::RequestFailed, message),
+        },
+    }
 }
 
 /// The path of the schema of a value: a string, or { "path": ... }
@@ -206,6 +280,79 @@ impl Server {
         }
     }
 
+    fn on_request(&mut self, req: Request) -> Response {
+        let ws = &mut self.ws;
+        match req.method.as_str() {
+            "textDocument/completion" => answer(req, |p: At| {
+                let place = p.read(ws);
+                Ok(place.map(|(path, text, offset)| crate::complete::at(ws, &path, &text, offset)).unwrap_or_default())
+            }),
+            "textDocument/hover" => answer(req, |p: At| {
+                let hover = p.read(ws).and_then(|(path, text, offset)| crate::navigate::hover(ws, &path, &text, offset));
+                Ok(hover.map(|(markdown, range)| lsp_types::Hover {
+                    contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
+                        kind: lsp_types::MarkupKind::Markdown,
+                        value: markdown,
+                    }),
+                    range: Some(range),
+                }))
+            }),
+            "textDocument/definition" => answer(req, |p: At| {
+                Ok(p.read(ws).and_then(|(path, text, offset)| crate::navigate::definition(ws, &path, &text, offset)))
+            }),
+            "textDocument/references" => answer(req, |p: lsp_types::ReferenceParams| {
+                let declaration = p.context.include_declaration;
+                let place = At { at: p.text_document_position }.read(ws);
+                Ok(place
+                    .map(|(path, text, offset)| crate::navigate::references(ws, &path, &text, offset, declaration))
+                    .unwrap_or_default())
+            }),
+            "textDocument/documentSymbol" => answer(req, |p: lsp_types::DocumentSymbolParams| {
+                let text = uri_path(p.text_document.uri.as_str()).and_then(|p| ws.text_of(&p));
+                Ok(crate::symbols::of(&text.unwrap_or_default()))
+            }),
+            crate::operation::OPERATION => answer(req, |p: OperationParams| {
+                let (path, text, offset) = p.at.read(ws).ok_or("no such file")?;
+                let index = crate::text::LineIndex::new(&text);
+                let range = p.range.map(|r| (index.offset(r.start), index.offset(r.end)));
+                crate::operation::operation(ws, &path, &text, offset, range)
+            }),
+            crate::operation::VARIABLES => answer(req, |p: VariablesParams| {
+                let place = p.at.read(ws);
+                Ok(place
+                    .map(|(_, text, offset)| {
+                        crate::operation::variables(ws, &text, offset, &p.variables, p.offset, p.asked)
+                    })
+                    .unwrap_or_default())
+            }),
+            crate::operation::VARIABLES_FILL => answer(req, |p: VariablesFillParams| {
+                let schema = ws.schema.as_ref();
+                let json = schema.and_then(|s| crate::operation::fill(s, &p.text, p.offset, &p.variables));
+                Ok(json!({ "variables": json }))
+            }),
+            crate::typeedit::TYPE_EDIT => answer(req, |p: TypeEditParams| {
+                let schema = ws.schema.as_ref().ok_or("No schema: GraphQL > Update schema...")?;
+                let root_field = p.root.as_deref().zip(p.field.as_deref()).filter(|(r, f)| !r.is_empty() && !f.is_empty());
+                crate::typeedit::type_edit(schema, &p.text, p.offset, &p.ty, &p.mode, &p.fields, root_field, ws.keep)
+            }),
+            crate::typeedit::TYPE_AT => answer(req, |p: TypeAtParams| {
+                let ty = ws.schema.as_ref().and_then(|s| crate::typeedit::type_at(s, &p.text, p.offset));
+                Ok(json!({ "type": ty }))
+            }),
+            crate::values::RESPONSE_VALUES => answer(req, |p: ResponseValuesParams| {
+                let types = match ws.schema.as_ref() {
+                    Some(schema) => ws.values.take(schema, &p.query, &p.body),
+                    None => 0,
+                };
+                Ok(json!({ "types": types }))
+            }),
+            _ => {
+                let message = format!("gqlls has no {}", req.method);
+                Response::new_err(req.id, ErrorCode::MethodNotFound as i32, message)
+            }
+        }
+    }
+
     fn run(&mut self) -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
         while let Ok(message) = self.connection.receiver.recv() {
             self.ws.look_again();
@@ -214,143 +361,7 @@ impl Server {
                     if self.connection.handle_shutdown(&req)? {
                         return Ok(());
                     }
-                    let response = match req.method.as_str() {
-                        "textDocument/completion" => {
-                            let items = file_offset(&self.ws, &req.params)
-                                .map(|(path, text, offset)| crate::complete::at(&self.ws, &path, &text, offset))
-                                .unwrap_or_default();
-                            lsp_server::Response::new_ok(req.id, items)
-                        }
-                        "textDocument/hover" => {
-                            let hover = file_offset(&self.ws, &req.params).and_then(|(path, text, offset)| {
-                                crate::navigate::hover(&self.ws, &path, &text, offset)
-                            });
-                            let hover = hover.map(|(markdown, range)| lsp_types::Hover {
-                                contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
-                                    kind: lsp_types::MarkupKind::Markdown,
-                                    value: markdown,
-                                }),
-                                range: Some(range),
-                            });
-                            lsp_server::Response::new_ok(req.id, hover)
-                        }
-                        "textDocument/definition" => {
-                            let location = file_offset(&self.ws, &req.params).and_then(|(path, text, offset)| {
-                                crate::navigate::definition(&self.ws, &path, &text, offset)
-                            });
-                            lsp_server::Response::new_ok(req.id, location)
-                        }
-                        "textDocument/documentSymbol" => {
-                            let uri = req.params.get("textDocument").and_then(|d| d.get("uri"));
-                            let path = uri.and_then(Value::as_str).and_then(uri_path);
-                            let text = path.and_then(|p| self.ws.text_of(&p)).unwrap_or_default();
-                            lsp_server::Response::new_ok(req.id, crate::symbols::of(&text))
-                        }
-                        "textDocument/references" => {
-                            let declaration = req
-                                .params
-                                .get("context")
-                                .and_then(|c| c.get("includeDeclaration"))
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false);
-                            let places = file_offset(&self.ws, &req.params)
-                                .map(|(path, text, offset)| {
-                                    crate::navigate::references(&self.ws, &path, &text, offset, declaration)
-                                })
-                                .unwrap_or_default();
-                            lsp_server::Response::new_ok(req.id, places)
-                        }
-                        crate::operation::OPERATION => {
-                            let range = req.params.get("range").cloned().and_then(|r| {
-                                let r: lsp_types::Range = serde_json::from_value(r).ok()?;
-                                let path = req.params.get("textDocument")?.get("uri")?.as_str().and_then(uri_path)?;
-                                let text = self.ws.text_of(&path)?;
-                                let index = crate::text::LineIndex::new(&text);
-                                Some((index.offset(r.start), index.offset(r.end)))
-                            });
-                            match file_offset(&self.ws, &req.params) {
-                                None => lsp_server::Response::new_err(
-                                    req.id,
-                                    lsp_server::ErrorCode::InvalidParams as i32,
-                                    "no such file".to_string(),
-                                ),
-                                Some((path, text, offset)) => {
-                                    match crate::operation::operation(&self.ws, &path, &text, offset, range) {
-                                        Ok(op) => lsp_server::Response::new_ok(req.id, op),
-                                        Err(message) => lsp_server::Response::new_err(
-                                            req.id,
-                                            lsp_server::ErrorCode::RequestFailed as i32,
-                                            message,
-                                        ),
-                                    }
-                                }
-                            }
-                        }
-                        crate::typeedit::TYPE_EDIT => {
-                            let get = |k: &str| req.params.get(k).and_then(Value::as_str).unwrap_or("");
-                            let offset = req.params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-                            let result = match self.ws.schema.as_ref() {
-                                None => Err("No schema: GraphQL > Update schema...".to_string()),
-                                Some(schema) => {
-                                    let chosen: Vec<String> = req
-                                        .params
-                                        .get("fields")
-                                        .and_then(Value::as_array)
-                                        .map(|f| f.iter().filter_map(Value::as_str).map(String::from).collect())
-                                        .unwrap_or_default();
-                                    let root_field =
-                                        Some((get("root"), get("field"))).filter(|(r, f)| !r.is_empty() && !f.is_empty());
-                                    crate::typeedit::type_edit(schema, get("text"), offset, get("type"), get("mode"), &chosen, root_field)
-                                }
-                            };
-                            match result {
-                                Ok(edits) => lsp_server::Response::new_ok(req.id, edits),
-                                Err(message) => lsp_server::Response::new_err(
-                                    req.id,
-                                    lsp_server::ErrorCode::RequestFailed as i32,
-                                    message,
-                                ),
-                            }
-                        }
-                        crate::typeedit::TYPE_AT => {
-                            let text = req.params.get("text").and_then(Value::as_str).unwrap_or("");
-                            let offset = req.params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-                            let ty = self.ws.schema.as_ref().and_then(|s| crate::typeedit::type_at(s, text, offset));
-                            lsp_server::Response::new_ok(req.id, serde_json::json!({ "type": ty }))
-                        }
-                        crate::values::RESPONSE_VALUES => {
-                            let get = |k: &str| req.params.get(k).and_then(Value::as_str).unwrap_or("");
-                            let types = match self.ws.schema.as_ref() {
-                                Some(schema) => self.ws.values.take(schema, get("query"), get("body")),
-                                None => 0,
-                            };
-                            lsp_server::Response::new_ok(req.id, serde_json::json!({ "types": types }))
-                        }
-                        crate::operation::VARIABLES_FILL => {
-                            let get = |k: &str| req.params.get(k).and_then(Value::as_str).unwrap_or("");
-                            let offset = req.params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-                            let json = self.ws.schema.as_ref().and_then(|s| {
-                                crate::operation::fill(s, get("text"), offset, get("variables"))
-                            });
-                            lsp_server::Response::new_ok(req.id, serde_json::json!({ "variables": json }))
-                        }
-                        crate::operation::VARIABLES => {
-                            let json = req.params.get("variables").and_then(Value::as_str).unwrap_or("");
-                            let json_offset = req.params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
-                            let asked = req.params.get("asked").and_then(Value::as_bool).unwrap_or(false);
-                            let items = file_offset(&self.ws, &req.params)
-                                .map(|(_, text, offset)| {
-                                    crate::operation::variables(&self.ws, &text, offset, json, json_offset, asked)
-                                })
-                                .unwrap_or_default();
-                            lsp_server::Response::new_ok(req.id, items)
-                        }
-                        _ => lsp_server::Response::new_err(
-                            req.id,
-                            lsp_server::ErrorCode::MethodNotFound as i32,
-                            format!("gqlls has no {}", req.method),
-                        ),
-                    };
+                    let response = self.on_request(req);
                     self.connection.sender.send(Message::Response(response))?;
                 }
                 Message::Notification(n) => self.on_notification(n),
@@ -373,7 +384,7 @@ pub fn serve() -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
         }
         // the client keeps the variables in a file of its own: no block of them in the file
         if opts.get("variablesBlock").and_then(Value::as_bool) == Some(false) {
-            crate::newvar::VARIABLES_BLOCK.store(false, std::sync::atomic::Ordering::Relaxed);
+            ws.keep = crate::newvar::Keep::ByClient;
         }
     }
     let mut server = Server { connection, ws };

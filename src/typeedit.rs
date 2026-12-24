@@ -20,6 +20,7 @@
 //! gqlls/typeAt { text, offset }: { "type" }, the type the selection at the offset is of, null out
 //! of every selection.
 
+use crate::newvar::Keep;
 use crate::cst::{self, K};
 use apollo_compiler::Schema;
 use apollo_compiler::ast;
@@ -210,6 +211,7 @@ fn query_edit(
     ty: &str,
     chosen: &[String],
     root_field: Option<(&str, &str)>,
+    keep: Keep,
 ) -> Result<Edits, String> {
     let mut kind = "query";
     let field: &ast::FieldDefinition = match root_field {
@@ -275,7 +277,7 @@ fn query_edit(
     let mut variables = None;
     if !keys.is_empty() {
         let json = format!("{{ {} }}", keys.join(", "));
-        if crate::newvar::VARIABLES_BLOCK.load(std::sync::atomic::Ordering::Relaxed) {
+        if keep == Keep::InFile {
             block.push_str(&format!("\n# @variables {{%\n# {json}\n# %}}"));
         } else {
             variables = Some(Variables { operation: op.clone(), text: json });
@@ -294,6 +296,7 @@ pub fn type_edit(
     mode: &str,
     chosen: &[String],
     root_field: Option<(&str, &str)>,
+    keep: Keep,
 ) -> Result<Edits, String> {
     let offset = offset.min(text.len());
     if !schema.types.contains_key(ty) {
@@ -302,7 +305,7 @@ pub fn type_edit(
     let mut edits = match mode {
         "fields" => fields_edit(schema, text, offset, ty, chosen)?,
         "fragment" => fragment_edit(schema, text, offset, ty, chosen)?,
-        "query" => query_edit(schema, text, ty, chosen, root_field)?,
+        "query" => query_edit(schema, text, ty, chosen, root_field, keep)?,
         _ => return Err(format!("No mode {mode}")),
     };
     // the last first, so that each applies to the text the ones before left

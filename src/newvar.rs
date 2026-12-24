@@ -16,14 +16,17 @@ use apollo_compiler::ast;
 use apollo_compiler::schema::ExtendedType;
 use apollo_parser::SyntaxNode;
 use lsp_types::{CompletionItem, CompletionItemKind, Range, TextEdit};
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{BTreeMap, HashSet};
 
-/// Whether the variables go into a block "# @variables" of the file, as the REST client of bluerig
-/// kept them; false when the client keeps them in a file of its own (initializationOptions
-/// variablesBlock false): no edit of a block then
-pub static VARIABLES_BLOCK: AtomicBool = AtomicBool::new(true);
-use std::collections::HashSet;
+/// Where the variables of the operations are kept, as the client says at `initialize`
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Keep {
+    /// In the file, in a block "# @variables", as the REST client of bluerig once kept them
+    #[default]
+    InFile,
+    /// By the client, apart (variablesBlock false): no edit of a block then
+    ByClient,
+}
 
 /// The names of the variables an operation defines
 pub(crate) fn defined(op: &SyntaxNode) -> HashSet<String> {
@@ -130,8 +133,8 @@ pub(crate) fn definition_edit(index: &LineIndex, op: &SyntaxNode, def: &str) -> 
 
 /// The edit that puts the key of a variable into the block of variables after the operation, or
 /// the block with it
-pub(crate) fn block_edit(text: &str, index: &LineIndex, op: &SyntaxNode, key: &str, value: &str) -> Option<TextEdit> {
-    if !VARIABLES_BLOCK.load(Ordering::Relaxed) {
+pub(crate) fn block_edit(text: &str, index: &LineIndex, op: &SyntaxNode, key: &str, value: &str, keep: Keep) -> Option<TextEdit> {
+    if keep == Keep::ByClient {
         return None;
     }
     Some(block_edit_in(text, index, op, key, value))
@@ -202,6 +205,7 @@ pub fn new_variable(
     node: &SyntaxNode,
     ty: &ast::Type,
     dollar: bool,
+    keep: Keep,
 ) -> Option<CompletionItem> {
     let op = cst::definition_of(node).filter(|d| d.kind() == K::OPERATION_DEFINITION)?;
     let base = cst::name_of(node)?;
@@ -215,7 +219,7 @@ pub fn new_variable(
     let index = LineIndex::new(text);
     let def = format!("${name}: {ty}");
     let mut edits = vec![definition_edit(&index, &op, &def)];
-    edits.extend(block_edit(text, &index, &op, &name, &blank(schema, ty)));
+    edits.extend(block_edit(text, &index, &op, &name, &blank(schema, ty), keep));
     Some(CompletionItem {
         label: format!("${name}"),
         kind: Some(CompletionItemKind::VARIABLE),
@@ -286,7 +290,7 @@ fn root_field_edit(text: &str, index: &LineIndex, schema: &Schema, op: &SyntaxNo
 /// The variables for the arguments not given of the fields of an operation, then for those of
 /// the root fields it does not select, by the name typed in its definitions; `dollar`: the $ is
 /// typed already
-pub fn for_arguments(schema: &Schema, text: &str, op: &SyntaxNode, dollar: bool) -> Vec<CompletionItem> {
+pub fn for_arguments(schema: &Schema, text: &str, op: &SyntaxNode, dollar: bool, keep: Keep) -> Vec<CompletionItem> {
     let index = LineIndex::new(text);
     let mut taken: HashSet<String> = defined(op).into_iter().chain(undefined(schema, op).into_keys()).collect();
     let mut out = Vec::new();
@@ -325,7 +329,7 @@ pub fn for_arguments(schema: &Schema, text: &str, op: &SyntaxNode, dollar: bool)
         for a in def.arguments.iter().filter(|a| !given.contains(a.name.as_str())) {
             let name = unique(joined(&def.name, &a.name), &mut taken);
             let mut edits = vec![argument_edit(&index, &field, &a.name, &name)];
-            edits.extend(block_edit(text, &index, op, &name, &blank(schema, &a.ty)));
+            edits.extend(block_edit(text, &index, op, &name, &blank(schema, &a.ty), keep));
             item(name, &a.ty, format!("{}({}:)", def.name, a.name), "a", edits);
         }
     }
@@ -354,7 +358,7 @@ pub fn for_arguments(schema: &Schema, text: &str, op: &SyntaxNode, dollar: bool)
             let name = unique(joined(&f.name, &a.name), &mut taken);
             let Some(field_edit) = root_field_edit(text, &index, schema, op, f, &a.name, &name) else { continue };
             let mut edits = vec![field_edit];
-            edits.extend(block_edit(text, &index, op, &name, &blank(schema, &a.ty)));
+            edits.extend(block_edit(text, &index, op, &name, &blank(schema, &a.ty), keep));
             item(name, &a.ty, format!("new field {}({}:)", f.name, a.name), "b", edits);
         }
     }

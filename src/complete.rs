@@ -387,7 +387,7 @@ fn capital(s: &str) -> String {
 
 /// The directives at "@": @include and @skip with a variable of their own, defined, in the block,
 /// named by what they are on; the others with their required arguments to be given
-fn directives_at(schema: &Schema, text: &str, at: &SyntaxToken) -> Vec<CompletionItem> {
+fn directives_at(schema: &Schema, text: &str, at: &SyntaxToken, keep: crate::newvar::Keep) -> Vec<CompletionItem> {
     let mut out = directives(schema);
     let op = at.parent().and_then(|p| cst::definition_of(&p)).filter(|d| d.kind() == K::OPERATION_DEFINITION);
     let owner = directive_owner(at);
@@ -403,7 +403,7 @@ fn directives_at(schema: &Schema, text: &str, at: &SyntaxToken) -> Vec<Completio
             i.insert_text = Some(format!("{}(if: ${name})", d.name));
             i.detail = Some(format!("${name}: Boolean!"));
             let mut edits = vec![crate::newvar::definition_edit(&index, op, &format!("${name}: Boolean!"))];
-            edits.extend(crate::newvar::block_edit(text, &index, op, &name, value));
+            edits.extend(crate::newvar::block_edit(text, &index, op, &name, value, keep));
             i.additional_text_edits = Some(edits);
             continue;
         }
@@ -495,14 +495,14 @@ pub fn at(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Vec<Complet
             };
             return composite_types(schema, ty.as_deref());
         }
-        K::AT => return directives_at(schema, text, &before),
+        K::AT => return directives_at(schema, text, &before, ws.keep),
         K::DOLLAR => {
             // in the definitions: those used and not defined
             if parent.as_ref().and_then(|p| p.parent()).is_some_and(|p| p.kind() == K::VARIABLE_DEFINITION) {
                 return cst::definition_of(&before.parent().unwrap())
                     .map(|op| {
                         let mut out = crate::newvar::definitions(schema, &op, true);
-                        out.extend(crate::newvar::for_arguments(schema, text, &op, true));
+                        out.extend(crate::newvar::for_arguments(schema, text, &op, true, ws.keep));
                         out
                     })
                     .unwrap_or_default();
@@ -512,7 +512,7 @@ pub fn at(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Vec<Complet
             if let Some(place) = parent.as_ref().and_then(|v| v.parent()) {
                 if matches!(place.kind(), K::ARGUMENT | K::OBJECT_FIELD) {
                     if let Some(ty) = cst::expected_type(schema, &place) {
-                        out.extend(crate::newvar::new_variable(schema, text, &place, &ty, true));
+                        out.extend(crate::newvar::new_variable(schema, text, &place, &ty, true, ws.keep));
                     }
                 }
             }
@@ -524,7 +524,7 @@ pub fn at(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Vec<Complet
                 let ty = cst::expected_type(schema, &p);
                 let mut out = values(schema, ty.as_ref(), &p);
                 if let Some(ty) = ty {
-                    out.extend(crate::newvar::new_variable(schema, text, &p, &ty, false));
+                    out.extend(crate::newvar::new_variable(schema, text, &p, &ty, false, ws.keep));
                 }
                 return out;
             }
@@ -568,7 +568,7 @@ pub fn at(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Vec<Complet
             cst::definition_of(&c)
                 .map(|op| {
                     let mut out = crate::newvar::definitions(schema, &op, false);
-                    out.extend(crate::newvar::for_arguments(schema, text, &op, false));
+                    out.extend(crate::newvar::for_arguments(schema, text, &op, false, ws.keep));
                     out
                 })
                 .unwrap_or_default()
