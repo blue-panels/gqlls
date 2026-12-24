@@ -20,6 +20,8 @@ editor that speaks LSP. Linux and macOS.
 - **Hover**: the type, the arguments and the description.
 - **Definition and references** of fragments, in all files of the project, and
   of variables.
+- **Formatting**: a selection written on one line stays on it while it fits in
+  80 columns; comments and what is between the definitions are not touched.
 - **Outline**: operations and fragments with their fields, types of a schema.
 
 ## Why gqlls
@@ -37,6 +39,7 @@ and offers more than the names of the fields.
 | Where a fragment is used | yes | no | yes | yes | yes | no | no |
 | Rename | no | no | yes | fragments | yes | types of a schema | no |
 | Outline | yes | yes | yes | in VS Code | no | no | no |
+| Formatting of queries | yes | no | no | no | no | no | no |
 
 By the sources and the documentation of each, December 2026. gqlls and skaji
 need nothing when the schema is a file in the project.
@@ -139,6 +142,7 @@ the comment at the top of the file named.
 | `gqlls/variables` | Completion in the JSON of the variables | `src/operation.rs` |
 | `gqlls/variablesFill` | The JSON with the required variables that are missing | `src/operation.rs` |
 | `gqlls/typeEdit` | Fields of a type, a fragment or a query of it, as edits of a file | `src/typeedit.rs` |
+| `gqlls/format` | The edits that lay out a text the client has | `src/format.rs` |
 | `gqlls/typeAt` | The type of the selection at an offset | `src/typeedit.rs` |
 | `gqlls/responseValues` | Takes the values of a response, to offer them in filters | `src/values.rs` |
 | `gqlls/forgetValues` | Forgets them | `src/values.rs` |

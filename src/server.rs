@@ -55,6 +55,8 @@ fn capabilities() -> ServerCapabilities {
         definition_provider: Some(lsp_types::OneOf::Left(true)),
         references_provider: Some(lsp_types::OneOf::Left(true)),
         document_symbol_provider: Some(lsp_types::OneOf::Left(true)),
+        document_formatting_provider: Some(lsp_types::OneOf::Left(true)),
+        document_range_formatting_provider: Some(lsp_types::OneOf::Left(true)),
         ..ServerCapabilities::default()
     }
 }
@@ -120,6 +122,31 @@ struct TypeEditParams {
 struct TypeAtParams {
     text: String,
     offset: usize,
+}
+
+#[derive(Deserialize)]
+struct FormatParams {
+    text: String,
+}
+
+/// The edits that lay out a file, or the definitions of a range of it
+fn formatting(
+    ws: &Workspace,
+    file: &lsp_types::TextDocumentIdentifier,
+    range: Option<lsp_types::Range>,
+    options: &lsp_types::FormattingOptions,
+) -> Vec<lsp_types::TextEdit> {
+    let Some(text) = uri_path(file.uri.as_str()).and_then(|p| ws.text_of(&p)) else { return vec![] };
+    let index = crate::text::LineIndex::new(&text);
+    let range = range.map(|r| index.offset(r.start)..index.offset(r.end)).unwrap_or(0..text.len());
+    let unit = if options.insert_spaces { " ".repeat(options.tab_size.clamp(1, 16) as usize) } else { "\t".to_string() };
+    crate::format::edits(&text, range, &unit)
+        .into_iter()
+        .map(|e| lsp_types::TextEdit {
+            range: lsp_types::Range::new(index.position(e.from), index.position(e.to)),
+            new_text: e.text,
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -310,6 +337,16 @@ impl Server {
             "textDocument/documentSymbol" => answer(req, |p: lsp_types::DocumentSymbolParams| {
                 let text = uri_path(p.text_document.uri.as_str()).and_then(|p| ws.text_of(&p));
                 Ok(crate::symbols::of(&text.unwrap_or_default()))
+            }),
+            "textDocument/formatting" => answer(req, |p: lsp_types::DocumentFormattingParams| {
+                Ok(formatting(ws, &p.text_document, None, &p.options))
+            }),
+            "textDocument/rangeFormatting" => answer(req, |p: lsp_types::DocumentRangeFormattingParams| {
+                Ok(formatting(ws, &p.text_document, Some(p.range), &p.options))
+            }),
+            crate::format::FORMAT => answer(req, |p: FormatParams| {
+                let edits = crate::format::edits(&p.text, 0..p.text.len(), "  ");
+                Ok(json!({ "edits": edits }))
             }),
             crate::operation::OPERATION => answer(req, |p: OperationParams| {
                 // what goes to a server is of the files as they are now

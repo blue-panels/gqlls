@@ -52,6 +52,7 @@ fn nothing_panics() {
     let schema = ws.schema.as_ref().unwrap();
     for text in TEXTS {
         symbols::of(text);
+        gqlls::format::edits(text, 0..text.len(), "  ");
         for i in 0..=text.len() + 1 {
             // any byte for the requests that give one, the start of a character for the others
             let _ = gqlls::typeedit::type_at(schema, text, i);

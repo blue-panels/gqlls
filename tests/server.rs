@@ -514,3 +514,23 @@ fn a_file_put_in_the_place_of_another() {
     assert!(messages(&c.diagnostics(&uri("q.gql")))[0].starts_with("cannot find fragment `F`"));
     assert_eq!(c.request("textDocument/definition", place), Value::Null);
 }
+
+#[test]
+fn formatting() {
+    let dir = project("format", &[]);
+    let mut c = Client::start(&dir, json!({}));
+    let uri = format!("file://{}/q.gql", dir.display());
+    c.open(&uri, "# \u{1F600}\nquery A{a{\nb}}\nquery  B {b}\n");
+    let options = json!({"tabSize": 4, "insertSpaces": true});
+    let r = c.request("textDocument/formatting", json!({"textDocument": {"uri": uri}, "options": options}));
+    assert_eq!(r, json!([
+        {"range": {"start": {"line": 3, "character": 0}, "end": {"line": 3, "character": 12}}, "newText": "query B { b }"},
+        {"range": {"start": {"line": 1, "character": 0}, "end": {"line": 2, "character": 3}},
+         "newText": "query A {\n    a {\n        b\n    }\n}"},
+    ]));
+    let range = json!({"start": {"line": 3, "character": 0}, "end": {"line": 3, "character": 1}});
+    let r = c.request("textDocument/rangeFormatting", json!({"textDocument": {"uri": uri}, "range": range, "options": options}));
+    assert_eq!(r.as_array().unwrap().len(), 1);
+    let r = c.request("gqlls/format", json!({"text": "{a\n}"}));
+    assert_eq!(r, json!({"edits": [{"from": 0, "to": 4, "text": "{\n  a\n}"}]}));
+}
