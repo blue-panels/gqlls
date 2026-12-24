@@ -7,7 +7,7 @@
 //! fragments it needs from the files beside it.
 //!
 //! What was read of a file is kept until it changes: an open one when the editor says so, one of
-//! the disk by its time and size.  The disk is looked at when the client tells of a change there or
+//! the disk by its times, size and inode.  The disk is looked at when the client tells of a change there or
 //! is about to send an operation (`look_again`), else a second after the last time (`tick`).
 
 use crate::project::{Document, Index};
@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// The directories not looked into for files of GraphQL
 const SKIPPED: &[&str] = &["node_modules", "target", "build", "dist"];
@@ -26,6 +26,28 @@ const DEPTH: usize = 8;
 
 /// How long what was seen of the disk is good while nothing tells of a change there
 const FRESH: Duration = Duration::from_secs(1);
+
+/// What tells a file of the disk from what it was.  The time of its text alone may be set, by a tool
+/// that puts another file in its place; the time of its inode may not
+#[derive(PartialEq)]
+struct Stamp {
+    inode: (u64, u64),
+    size: u64,
+    written: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl Stamp {
+    fn of(m: &std::fs::Metadata) -> Stamp {
+        use std::os::unix::fs::MetadataExt;
+        Stamp {
+            inode: (m.dev(), m.ino()),
+            size: m.len(),
+            written: (m.mtime(), m.mtime_nsec()),
+            changed: (m.ctime(), m.ctime_nsec()),
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Workspace {
@@ -41,8 +63,8 @@ pub struct Workspace {
     pub keep: crate::newvar::Keep,
     /// The files the editor has open, by path
     open: HashMap<PathBuf, Rc<Document>>,
-    /// Those of the disk, with the time and the size they had
-    read: RefCell<HashMap<PathBuf, (Option<SystemTime>, u64, Rc<Document>)>>,
+    /// Those of the disk, with what they were told apart by
+    read: RefCell<HashMap<PathBuf, (Stamp, Rc<Document>)>>,
     /// The files of the disk as they were looked at last, in the order of their paths, and when
     disk: RefCell<Option<(Instant, Vec<Rc<Document>>)>>,
     /// The documents of the project, those of the editor in the place of theirs
@@ -93,7 +115,8 @@ impl Workspace {
 
     pub fn close(&mut self, path: &Path) {
         self.open.remove(path);
-        *self.index.borrow_mut() = None;
+        // it is the disk's again, whatever became of it there
+        self.look_again();
     }
 
     /// The files open in the editor
@@ -139,14 +162,14 @@ impl Workspace {
     /// A file of the disk, read when it is another than it was
     fn from_disk(&self, path: &Path) -> Option<Rc<Document>> {
         let meta = std::fs::metadata(path).ok()?;
-        let (time, size) = (meta.modified().ok(), meta.len());
-        if let Some((t, s, doc)) = self.read.borrow().get(path) {
-            if time.is_some() && *t == time && *s == size {
+        let stamp = Stamp::of(&meta);
+        if let Some((s, doc)) = self.read.borrow().get(path) {
+            if *s == stamp {
                 return Some(doc.clone());
             }
         }
         let doc = Rc::new(Document::read(path, std::fs::read_to_string(path).ok()?));
-        self.read.borrow_mut().insert(path.to_path_buf(), (time, size, doc.clone()));
+        self.read.borrow_mut().insert(path.to_path_buf(), (stamp, doc.clone()));
         Some(doc)
     }
 

@@ -2,8 +2,8 @@
 //! in all that follows it for the parser, the others being right.
 //!
 //! A definition starts with its keyword, or the brace of a query of no name, at the start of a
-//! line; its description before it is of it.  So a file is written, and a field named `query` is
-//! further in, or has no name after it.
+//! line; its description before it is of it.  Further in, `query Name {` on a line is one too, and
+//! not `query {`, which is a field of many servers.
 
 use std::ops::Range;
 
@@ -80,14 +80,29 @@ fn scan(text: &str) -> Vec<(T, Range<usize>)> {
 pub fn of(text: &str) -> Vec<Range<usize>> {
     let tokens = scan(text);
     let at_line = |i: usize| i == 0 || text.as_bytes()[i - 1] == b'\n';
+    // the first of its line
+    let leads = |i: usize| i == 0 || text[tokens[i - 1].1.end..tokens[i].1.start].contains('\n');
     let mut starts = vec![];
+    // the definition begun has its selection
+    let mut opened = false;
     for (i, t) in tokens.iter().enumerate() {
-        if !at_line(t.1.start) {
-            continue;
-        }
         let next = tokens.get(i + 1).map(|n| n.0);
         let word = &text[t.1.clone()];
         let starts_here = match t.0 {
+            _ if !at_line(t.1.start) => {
+                // the name on its line, then what an operation or a fragment has after it
+                let after = tokens.get(i + 2);
+                leads(i)
+                    && next == Some(T::Name)
+                    && !leads(i + 1)
+                    && match word {
+                        "query" | "mutation" | "subscription" => {
+                            after.is_some_and(|a| matches!(a.0, T::Other(b'{' | b'(' | b'@')))
+                        }
+                        "fragment" => after.is_some_and(|a| &text[a.1.clone()] == "on"),
+                        _ => false,
+                    }
+            }
             T::Name if NAMED.contains(&word) => {
                 next == Some(T::Name)
                     || (matches!(word, "query" | "mutation" | "subscription")
@@ -98,15 +113,20 @@ pub fn of(text: &str) -> Vec<Range<usize>> {
                 "directive" => next == Some(T::Other(b'@')),
                 _ => false,
             },
-            // after a name or a parenthesis it is that of the definition begun
-            T::Other(b'{') => i == 0 || tokens[i - 1].0 == T::Other(b'}'),
+            // the first one is that of the definition begun, and one under a field at the start of
+            // its line too is of that field
+            T::Other(b'{') => {
+                i == 0 || tokens[i - 1].0 == T::Other(b'}') || (opened && !at_line(tokens[i - 1].1.start))
+            }
             _ => false,
         };
         if starts_here {
             // its description
             let described = i > 0 && tokens[i - 1].0 == T::String && at_line(tokens[i - 1].1.start);
             starts.push(if described { i - 1 } else { i });
+            opened = false;
         }
+        opened |= t.0 == T::Other(b'{');
     }
     // what is before the first of them is a piece too
     if !tokens.is_empty() && starts.first() != Some(&0) {

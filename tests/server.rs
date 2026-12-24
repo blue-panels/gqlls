@@ -484,3 +484,33 @@ fn completion_and_hover_after_a_broken_definition() {
     let r = c.request("textDocument/hover", at(4));
     assert!(r["contents"]["value"].as_str().unwrap_or("").contains("Query.orders"), "{r}");
 }
+
+#[test]
+fn a_file_put_in_the_place_of_another() {
+    let dir = project("replaced", &[("schema.graphql", SDL), ("f.gql", "fragment F on Order { id }\n")]);
+    let mut c = Client::start(&dir, json!({}));
+    let uri = |n: &str| format!("file://{}/{n}", dir.display());
+    c.open(&uri("q.gql"), "query A { orders { ...F } }\n");
+    let place = json!({"textDocument": {"uri": uri("q.gql")}, "position": {"line": 0, "character": 23}});
+    assert!(c.request("gqlls/operation", place.clone())["query"].as_str().unwrap().contains("{ id }"));
+    // as long, and as old
+    let time = std::fs::metadata(dir.join("f.gql")).unwrap().modified().unwrap();
+    std::fs::write(dir.join("new"), "fragment F on Order { no }\n").unwrap();
+    std::fs::File::options().write(true).open(dir.join("new")).unwrap().set_modified(time).unwrap();
+    std::fs::rename(dir.join("new"), dir.join("f.gql")).unwrap();
+    assert!(c.request("gqlls/operation", place.clone())["query"].as_str().unwrap().contains("{ no }"));
+
+    // closed in the editor, away from the disk: at once
+    c.open(&uri("f.gql"), "fragment F on Order { id }\n");
+    std::fs::rename(dir.join("f.gql"), dir.join("moved.gql")).unwrap();
+    c.drain();
+    c.notify("textDocument/didClose", json!({"textDocument": {"uri": uri("f.gql")}}));
+    let r = c.request("textDocument/definition", place.clone());
+    assert!(r["uri"].as_str().unwrap().ends_with("/moved.gql"), "{r}");
+    c.open(&uri("moved.gql"), "fragment F on Order { id }\n");
+    std::fs::remove_file(dir.join("moved.gql")).unwrap();
+    c.drain();
+    c.notify("textDocument/didClose", json!({"textDocument": {"uri": uri("moved.gql")}}));
+    assert!(messages(&c.diagnostics(&uri("q.gql")))[0].starts_with("cannot find fragment `F`"));
+    assert_eq!(c.request("textDocument/definition", place), Value::Null);
+}

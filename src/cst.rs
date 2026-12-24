@@ -32,9 +32,12 @@ pub fn tree_at(text: &str, offset: usize) -> SyntaxNode {
     tree(&crate::chunks::without(text, &broken))
 }
 
-/// The trees of the definitions of a text, one of them all when it reads; their places are their own
-pub fn trees(text: &str) -> Vec<SyntaxNode> {
-    if reads(text) { vec![tree(text)] } else { crate::chunks::of(text).into_iter().map(|r| tree(&text[r])).collect() }
+/// The trees of the definitions of a text, one of them all when it reads; each with where it starts
+pub fn trees(text: &str) -> Vec<(usize, SyntaxNode)> {
+    if reads(text) {
+        return vec![(0, tree(text))];
+    }
+    crate::chunks::of(text).into_iter().map(|r| (r.start, tree(&text[r]))).collect()
 }
 
 /// Whether the text of a node reads by itself

@@ -259,3 +259,85 @@ fn a_long_chain_of_fragments() {
     assert!(query.lines().nth(1).unwrap().starts_with(&format!("fragment F{n} ")));
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
+
+#[test]
+fn a_selection_is_read_by_itself() {
+    let d = dir("selection", &[]);
+    let ws = workspace(Some(d.clone()));
+    let ask = |text: &str, from: &str| {
+        let range = Some((text.find(from).unwrap(), text.len()));
+        operation::operation(&ws, &d.join("q.graphql"), text, 0, range).map(|o| o.query)
+    };
+    // two, one of them not read: neither is taken for the other
+    assert_eq!(ask("mutation Delete { remove }\nquery B { y", "mutation").unwrap_err(), "Select one operation");
+    // from the blank line above, or the end of a broken one
+    let text = "query Bad { x # \u{451}\u{1F600}\r\n\r\nquery Good { y }";
+    for from in ["\r\n\r\n", "\r\nquery", "query Good", "x #"] {
+        assert_eq!(ask(text, from).as_deref(), Ok("query Good { y }"), "{from:?}");
+    }
+    assert_eq!(ask("query A { a { b }\n}\n{ c }", "a {").as_deref(), Ok("{ c }"));
+    assert!(ask("query A { a", "query").unwrap_err().starts_with("The operation does not read"));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// Each operation that reads, beside each definition that does not, above it and below
+#[test]
+fn every_operation_beside_every_broken_definition() {
+    let good = [
+        "query Good { y }",
+        "query Good($a: ID!) {\n  y(a: $a) { query { z } }\n}",
+        "{ y }",
+        "{\n  y { z }\n}",
+        "mutation Good\n{\n  y\n}",
+        "  query Good { y }",
+        "  subscription Good($a: ID) { y }",
+        "query Good { y(a: \"} \u{451}\") } # {",
+    ];
+    let broken = [
+        "query Bad { x",
+        "query Bad {\n  x {\n    z\n  }",
+        "query Bad {",
+        "query Bad($a: ID {\n  x\n}",
+        "{ x { z }",
+        "query Bad { x(a: \"\u{1F600}",
+        "query Bad { ..",
+        "query Bad { x(a: { b: [1, }) }",
+        "fragment Bad on T { x",
+        "mutation Bad { x } }",
+        "query Bad { x \u{451} }",
+    ];
+    let d = dir("beside", &[]);
+    let ws = workspace(Some(d.clone()));
+    let path = d.join("q.graphql");
+    for g in good {
+        for b in broken {
+            for gap in ["\n", "\n\n", "\n# { \u{451}\n"] {
+                for eol in ["\n", "\r\n"] {
+                    let lines = |t: String| t.replace('\n', eol);
+                    let above = lines(format!("{b}{gap}{g}{gap}{b}\n"));
+                    let body = lines(g.trim_start().trim_end_matches(" # {").to_string());
+                    let from = lines(format!("{b}{gap}{g}")).len() - lines(g.trim_start().to_string()).len();
+                    let to = from + body.len();
+                    for at in [from, from + 1, from + body.len() / 2, to] {
+                        if !above.is_char_boundary(at) {
+                            continue;
+                        }
+                        let op = operation::operation(&ws, &path, &above, at, None);
+                        assert_eq!(op.map(|o| o.query).as_deref(), Ok(body.as_str()), "at {at} of {above:?}");
+                    }
+                    // selected, and with the blanks before it
+                    for start in [from, from - 1] {
+                        let op = operation::operation(&ws, &path, &above, 0, Some((start, to)));
+                        assert_eq!(op.map(|o| o.query).as_deref(), Ok(body.as_str()), "from {start} of {above:?}");
+                    }
+                    // all of it is never one
+                    let all = operation::operation(&ws, &path, &above, 0, Some((0, above.len())));
+                    if !b.starts_with("fragment") {
+                        assert!(all.is_err(), "{above:?}");
+                    }
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(d);
+}

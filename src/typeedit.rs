@@ -170,7 +170,7 @@ fn names(text: &str, kind: apollo_parser::SyntaxKind) -> HashSet<String> {
     let trees = cst::trees(text);
     trees
         .iter()
-        .flat_map(|t| t.descendants())
+        .flat_map(|(_, t)| t.descendants())
         .filter(|n| n.kind() == kind)
         .filter_map(|d| {
             if kind == K::FRAGMENT_DEFINITION {

@@ -82,19 +82,39 @@ fn operations(root: &SyntaxNode) -> Vec<SyntaxNode> {
     root.descendants().filter(|n| n.kind() == K::OPERATION_DEFINITION).collect()
 }
 
-/// The operation under the cursor, or the only one in the range
-fn find_operation(root: &SyntaxNode, offset: usize, range: Option<(usize, usize)>) -> Result<SyntaxNode, String> {
-    if let Some((start, end)) = range {
-        let inside: Vec<SyntaxNode> = operations(root)
-            .into_iter()
-            .filter(|o| usize::from(o.text_range().start()) >= start && usize::from(o.text_range().end()) <= end)
-            .collect();
-        return match inside.len() {
-            0 => Err("No operation in the selection".to_string()),
-            1 => Ok(inside.into_iter().next().unwrap()),
-            _ => Err("Select one operation".to_string()),
-        };
+/// The only operation in a piece of the text that is selected, and where the tree it is in starts:
+/// the piece is read by itself, whatever is around it
+fn selected(text: &str, start: usize, end: usize) -> Result<(usize, SyntaxNode), String> {
+    let floor = |mut i: usize| {
+        i = i.min(text.len());
+        while !text.is_char_boundary(i) {
+            i -= 1;
+        }
+        i
+    };
+    let start = floor(start);
+    let piece = &text[start..floor(end).max(start)];
+    let mut found = vec![];
+    for (base, tree) in cst::trees(piece) {
+        // a piece of a definition cut by the selection has braces that look as a query of no name
+        let first = piece[base..].len() - piece[base..].trim_start().len();
+        let whole = cst::complete(&tree);
+        found.extend(
+            operations(&tree)
+                .into_iter()
+                .filter(|o| whole || usize::from(o.text_range().start()) == first)
+                .map(|o| (start + base, o)),
+        );
     }
+    match found.len() {
+        0 => Err("No operation in the selection".to_string()),
+        1 => Ok(found.remove(0)),
+        _ => Err("Select one operation".to_string()),
+    }
+}
+
+/// The operation under the cursor
+fn find_operation(root: &SyntaxNode, offset: usize) -> Result<SyntaxNode, String> {
     let at = |n: &SyntaxNode| {
         usize::from(n.text_range().start()) <= offset && offset <= usize::from(n.text_range().end())
     };
@@ -135,7 +155,7 @@ fn skeleton(op: &SyntaxNode) -> Map<String, Value> {
 /// each with an empty value of its type; what is there stays as it is written
 pub fn fill(schema: &Schema, text: &str, offset: usize, json: &str) -> Option<String> {
     let root = cst::tree_at(text, offset);
-    let op = find_operation(&root, offset, None).ok()?;
+    let op = find_operation(&root, offset).ok()?;
     let defs = op.children().find(|c| c.kind() == K::VARIABLE_DEFINITIONS)?;
     let range = defs.text_range();
     if usize::from(range.start()) < offset && offset < usize::from(range.end()) {
@@ -194,11 +214,13 @@ pub fn operation(
     offset: usize,
     range: Option<(usize, usize)>,
 ) -> Result<Operation, String> {
-    let root = cst::tree_at(text, range.map(|(start, _)| start).unwrap_or(offset));
-    let op = find_operation(&root, offset, range)?;
+    let (base, op) = match range {
+        Some((start, end)) => selected(text, start, end)?,
+        None => (0, find_operation(&cst::tree_at(text, offset), offset)?),
+    };
+    let start = LineIndex::new(text).position(base + usize::from(op.text_range().start()));
     if !cst::complete(&op) {
-        let line = LineIndex::new(text).position(op.text_range().start().into()).line + 1;
-        return Err(format!("The operation does not read: line {line}"));
+        return Err(format!("The operation does not read: line {}", start.line + 1));
     }
 
     // those the operation needs, by their spreads and theirs, each once and before those that need
@@ -221,7 +243,7 @@ pub fn operation(
         pieces.push(Piece { uri: path_uri(p), line: start.line, character: start.character, query_line, lines });
         query_line += lines;
     };
-    put(op.text().to_string(), path, LineIndex::new(text).position(op.text_range().start().into()));
+    put(op.text().to_string(), path, start);
     let mut indexes: HashMap<&Path, LineIndex> = HashMap::new();
     for (doc, f) in &order {
         let index = indexes.entry(&doc.path).or_insert_with(|| LineIndex::new(&doc.text));
@@ -389,7 +411,7 @@ pub fn variables(
     asked: bool,
 ) -> Vec<CompletionItem> {
     let root = cst::tree_at(text, offset);
-    let Ok(op) = find_operation(&root, offset, None) else { return vec![] };
+    let Ok(op) = find_operation(&root, offset) else { return vec![] };
     let mut vars: HashMap<String, ast::Type> = HashMap::new();
     let mut order = Vec::new();
     if let Some(defs) = op.children().find(|c| c.kind() == K::VARIABLE_DEFINITIONS) {
