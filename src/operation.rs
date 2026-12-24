@@ -111,7 +111,7 @@ fn selected(text: &str, start: usize, end: usize) -> Result<(usize, SyntaxNode),
 }
 
 /// The operation under the cursor
-fn find_operation(root: &SyntaxNode, offset: usize) -> Result<SyntaxNode, String> {
+pub(crate) fn find_operation(root: &SyntaxNode, offset: usize) -> Result<SyntaxNode, String> {
     let at = |n: &SyntaxNode| {
         usize::from(n.text_range().start()) <= offset && offset <= usize::from(n.text_range().end())
     };
@@ -168,12 +168,22 @@ pub fn fill(schema: &Schema, text: &str, offset: usize, json: &str) -> Option<St
         let (Some(name), Some(ty)) = (name, cst::written_type(&d)) else { continue };
         let default = d.children().any(|c| c.kind() == K::DEFAULT_VALUE);
         if ty.is_non_null() && !default && !there.contains_key(&name) {
-            missing.push(format!("\"{name}\": {}", crate::newvar::blank(schema, &ty)));
+            missing.push((name, crate::newvar::blank(schema, &ty)));
         }
     }
     if missing.is_empty() {
         return None;
     }
+    with_keys(json, &missing)
+}
+
+/// The JSON of an object with these keys and values after its own; what is there stays as it is
+/// written.  None when it is no object
+pub fn with_keys(json: &str, pairs: &[(String, String)]) -> Option<String> {
+    let trimmed = json.trim_end();
+    let there: Map<String, Value> =
+        if trimmed.trim_start().is_empty() { Map::new() } else { serde_json::from_str(trimmed).ok()? };
+    let missing: Vec<String> = pairs.iter().map(|(k, v)| format!("{}: {v}", Value::from(k.as_str()))).collect();
     if there.is_empty() {
         return Some(format!("{{ {} }}", missing.join(", ")));
     }

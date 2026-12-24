@@ -116,6 +116,31 @@ fn a_type_put_anywhere_leaves_the_text_right() {
 }
 
 #[test]
+fn values_made_variables_anywhere_leave_the_text_right() {
+    let ws = ws();
+    let schema = ws.schema.as_ref().unwrap();
+    let mut tried = 0;
+    for text in TEXTS {
+        let right = ExecutableDocument::parse_and_validate(schema, *text, "q").is_ok();
+        for from in 0..=text.len() {
+            for to in [from, from + 1, from + 7, text.len()] {
+                for keep in [Keep::InFile, Keep::ByClient] {
+                    let range = (from != to).then_some(from..to);
+                    let Ok(edits) = gqlls::extract::extract(schema, text, from, range, "", keep) else { continue };
+                    let out = applied(text, edits);
+                    if right {
+                        ExecutableDocument::parse_and_validate(schema, &out, "q")
+                            .unwrap_or_else(|e| panic!("{from}..{to} of {text:?}: {out:?}\n{e}"));
+                        tried += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(tried > 20, "{tried}");
+}
+
+#[test]
 fn a_new_variable_has_its_value_in_the_block_of_its_operation() {
     let ws = ws();
     for (text, blocks) in [

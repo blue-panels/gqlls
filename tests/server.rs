@@ -534,3 +534,23 @@ fn formatting() {
     let r = c.request("gqlls/format", json!({"text": "{a\n}"}));
     assert_eq!(r, json!({"edits": [{"from": 0, "to": 4, "text": "{\n  a\n}"}]}));
 }
+
+#[test]
+fn values_to_variables_as_an_action() {
+    let dir = project("action", &[("schema.graphql", SDL)]);
+    let ask = |options: Value, only: &str| {
+        let mut c = Client::start(&dir, options);
+        let uri = format!("file://{}/q.gql", dir.display());
+        c.open(&uri, "{ orders(first: 5) { id } }\n");
+        let at = json!({"line": 0, "character": 3});
+        c.request("textDocument/codeAction", json!({"textDocument": {"uri": uri}, "range": {"start": at, "end": at},
+                                                    "context": {"diagnostics": [], "only": [only]}}))
+    };
+    let r = ask(json!({}), "refactor");
+    assert_eq!(r[0]["title"], "Values to variables");
+    let uri = format!("file://{}/q.gql", dir.display());
+    assert_eq!(r[0]["edit"]["changes"][&uri].as_array().unwrap().len(), 3, "{r}");
+    assert_eq!(ask(json!({}), "quickfix"), json!([]));
+    // a client that keeps the variables asks for it by gqlls/extract
+    assert_eq!(ask(json!({"variablesBlock": false}), "refactor"), json!([]));
+}

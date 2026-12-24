@@ -55,6 +55,10 @@ fn capabilities() -> ServerCapabilities {
         definition_provider: Some(lsp_types::OneOf::Left(true)),
         references_provider: Some(lsp_types::OneOf::Left(true)),
         document_symbol_provider: Some(lsp_types::OneOf::Left(true)),
+        code_action_provider: Some(lsp_types::CodeActionProviderCapability::Options(lsp_types::CodeActionOptions {
+            code_action_kinds: Some(vec![lsp_types::CodeActionKind::REFACTOR_EXTRACT]),
+            ..lsp_types::CodeActionOptions::default()
+        })),
         document_formatting_provider: Some(lsp_types::OneOf::Left(true)),
         document_range_formatting_provider: Some(lsp_types::OneOf::Left(true)),
         ..ServerCapabilities::default()
@@ -122,6 +126,49 @@ struct TypeEditParams {
 struct TypeAtParams {
     text: String,
     offset: usize,
+}
+
+#[derive(Deserialize)]
+struct Bytes {
+    from: usize,
+    to: usize,
+}
+
+#[derive(Deserialize)]
+struct ExtractParams {
+    text: String,
+    offset: usize,
+    range: Option<Bytes>,
+    #[serde(default)]
+    variables: String,
+}
+
+/// What may be done at a range of a file.  A client that keeps the variables itself has a request
+/// for it: an edit of the file would lose the values
+fn actions(ws: &Workspace, p: &lsp_types::CodeActionParams) -> Vec<lsp_types::CodeActionOrCommand> {
+    use lsp_types::CodeActionKind as Kind;
+    let wanted = |only: &Vec<Kind>| only.iter().any(|k| Kind::REFACTOR_EXTRACT.as_str().starts_with(k.as_str()));
+    if ws.keep == crate::newvar::Keep::ByClient || !p.context.only.as_ref().is_none_or(wanted) {
+        return vec![];
+    }
+    let Some(schema) = ws.schema.as_ref() else { return vec![] };
+    let uri = &p.text_document.uri;
+    let Some(text) = uri_path(uri.as_str()).and_then(|p| ws.text_of(&p)) else { return vec![] };
+    let index = crate::text::LineIndex::new(&text);
+    let range = index.offset(p.range.start)..index.offset(p.range.end);
+    let Some(found) = crate::extract::is_there(schema, &text, range, ws.keep) else { return vec![] };
+    let edits = found.edits.into_iter().map(|e| lsp_types::TextEdit {
+        range: lsp_types::Range::new(index.position(e.from), index.position(e.to)),
+        new_text: e.text,
+    });
+    #[allow(clippy::mutable_key_type)]
+    let changes = std::collections::HashMap::from([(uri.clone(), edits.collect())]);
+    vec![lsp_types::CodeActionOrCommand::CodeAction(lsp_types::CodeAction {
+        title: "Values to variables".to_string(),
+        kind: Some(Kind::REFACTOR_EXTRACT),
+        edit: Some(lsp_types::WorkspaceEdit { changes: Some(changes), ..lsp_types::WorkspaceEdit::default() }),
+        ..lsp_types::CodeAction::default()
+    })]
 }
 
 #[derive(Deserialize)]
@@ -343,6 +390,12 @@ impl Server {
             }),
             "textDocument/rangeFormatting" => answer(req, |p: lsp_types::DocumentRangeFormattingParams| {
                 Ok(formatting(ws, &p.text_document, Some(p.range), &p.options))
+            }),
+            "textDocument/codeAction" => answer(req, |p: lsp_types::CodeActionParams| Ok(actions(ws, &p))),
+            crate::extract::EXTRACT => answer(req, |p: ExtractParams| {
+                let schema = ws.schema.as_ref().ok_or("No schema: GraphQL > Update schema...")?;
+                let range = p.range.map(|r| r.from..r.to);
+                crate::extract::extract(schema, &p.text, p.offset, range, &p.variables, ws.keep)
             }),
             crate::format::FORMAT => answer(req, |p: FormatParams| {
                 let edits = crate::format::edits(&p.text, 0..p.text.len(), "  ");

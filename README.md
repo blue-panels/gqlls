@@ -22,6 +22,8 @@ editor that speaks LSP. Linux and macOS.
   of variables.
 - **Formatting**: a selection written on one line stays on it while it fits in
   80 columns; comments and what is between the definitions are not touched.
+- **Values to variables**: the values written in an operation, or those selected,
+  become its variables with the types of their arguments.
 - **Outline**: operations and fragments with their fields, types of a schema.
 
 ## Why gqlls
@@ -142,6 +144,7 @@ the comment at the top of the file named.
 | `gqlls/variables` | Completion in the JSON of the variables | `src/operation.rs` |
 | `gqlls/variablesFill` | The JSON with the required variables that are missing | `src/operation.rs` |
 | `gqlls/typeEdit` | Fields of a type, a fragment or a query of it, as edits of a file | `src/typeedit.rs` |
+| `gqlls/extract` | The values of an operation made its variables, with their JSON | `src/extract.rs` |
 | `gqlls/format` | The edits that lay out a text the client has | `src/format.rs` |
 | `gqlls/typeAt` | The type of the selection at an offset | `src/typeedit.rs` |
 | `gqlls/responseValues` | Takes the values of a response, to offer them in filters | `src/values.rs` |
