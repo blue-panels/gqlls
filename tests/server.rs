@@ -437,3 +437,39 @@ fn parameters_that_do_not_read_are_told() {
     // and the server goes on
     assert_eq!(c.request("gqlls/typeAt", json!({"text": "{ orders { id } }", "offset": 12}))["type"], "Order");
 }
+
+#[test]
+fn what_is_wrong_in_the_fragments_of_another_file() {
+    let q = ("q.gql", "query A { orders { ...F } }\n");
+    for (n, text, want) in [
+        ("w1", "fragment F on Order { id(", "fragment `F` does not read: f.gql:1"),
+        ("w2", "fragment F on Order { ...Missing }", "fragment `Missing`, which `F` uses, is not defined"),
+        ("w3", "fragment F on Order { ...G }\nfragment G on Order { ...F }", "the fragments go round: F -> G -> F"),
+        ("w4", "fragment F on Order { id }\nfragment F on Order { id }", "fragment `F` is defined more than once: f.gql:1, f.gql:2"),
+    ] {
+        let dir = project(n, &[("schema.graphql", SDL), ("f.gql", text)]);
+        let mut c = Client::start(&dir, json!({}));
+        let t = told(&mut c, &dir, &[q]);
+        assert_eq!(t[0].1, [want], "{text}");
+    }
+    // in the same file the compiler tells it, once and at its place
+    let dir = project("w5", &[("schema.graphql", SDL)]);
+    let mut c = Client::start(&dir, json!({}));
+    let text = "query A { orders { ...F } }\nfragment F on Order { ...Missing }\n";
+    let t = told(&mut c, &dir, &[("q.gql", text)]);
+    assert_eq!(t[0].1.len(), 1, "{t:?}");
+    assert!(t[0].1[0].starts_with("cannot find fragment `Missing`"), "{t:?}");
+}
+
+#[test]
+fn completion_and_hover_after_a_broken_definition() {
+    let dir = project("after", &[("schema.graphql", SDL)]);
+    let mut c = Client::start(&dir, json!({}));
+    let uri = format!("file://{}/q.gql", dir.display());
+    c.open(&uri, "query Broken {\n  orders {\n\nquery Good {\n  orders { cus }\n}\n");
+    let at = |ch: u32| json!({"textDocument": {"uri": uri}, "position": {"line": 4, "character": ch}});
+    let r = c.request("textDocument/completion", at(14));
+    assert!(r.as_array().unwrap().iter().any(|i| i["label"] == "customer"), "{r}");
+    let r = c.request("textDocument/hover", at(4));
+    assert!(r["contents"]["value"].as_str().unwrap_or("").contains("Query.orders"), "{r}");
+}

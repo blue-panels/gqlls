@@ -21,6 +21,7 @@
 //! and gqlls/typeAt (typeedit.rs).
 
 use crate::diagnostics;
+use crate::project::Document;
 use crate::workspace::{Workspace, uri_path};
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, Response};
 use lsp_types::notification::Notification as _;
@@ -178,11 +179,9 @@ impl Server {
     }
 
     /// The problems of an open file, told to the client
-    fn publish(&self, path: &PathBuf) {
-        let Some(doc) = self.ws.opened().find(|d| d.path == *path) else { return };
-        let diagnostics = diagnostics::of_file(&self.ws, path, &doc.text);
-        let uri = crate::workspace::path_uri(path);
-        let Ok(uri) = uri.parse() else { return };
+    fn publish(&self, doc: &Document) {
+        let diagnostics = diagnostics::of_file(&self.ws, &doc.path, &doc.text);
+        let Ok(uri) = crate::workspace::path_uri(&doc.path).parse() else { return };
         self.notify(
             lsp_types::notification::PublishDiagnostics::METHOD,
             PublishDiagnosticsParams { uri, diagnostics, version: None },
@@ -190,9 +189,8 @@ impl Server {
     }
 
     fn publish_all(&self) {
-        let paths: Vec<PathBuf> = self.ws.opened().map(|d| d.path.clone()).collect();
-        for p in &paths {
-            self.publish(p);
+        for doc in self.ws.opened() {
+            self.publish(doc);
         }
     }
 

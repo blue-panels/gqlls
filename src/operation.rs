@@ -26,7 +26,7 @@
 //! when none is missing, when the JSON does not read, or while the definitions are being written.
 
 use crate::cst::{self, K};
-use crate::project::{Document, Fragment, Index, spreads};
+use crate::project::{Place, Problem, spreads};
 use crate::text::LineIndex;
 use crate::workspace::{Workspace, path_uri};
 use apollo_compiler::Schema;
@@ -36,9 +36,8 @@ use apollo_parser::SyntaxNode;
 use lsp_types::{CompletionItem, CompletionItemKind};
 use serde::Serialize;
 use serde_json::{Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
-use std::rc::Rc;
 
 pub const OPERATION: &str = "gqlls/operation";
 pub const VARIABLES: &str = "gqlls/variables";
@@ -64,43 +63,19 @@ pub struct Operation {
     pub variables: Map<String, Value>,
 }
 
-/// A fragment an operation needs, with its document
-type Needed<'a> = (&'a Document, &'a Fragment);
-
-/// The fragment of a name and those it needs, before it; `trail`, those it is needed by
-fn visit<'a>(
-    name: &str,
-    operation: &str,
-    trail: &mut Vec<String>,
-    index: &'a Index,
-    done: &mut HashSet<String>,
-    order: &mut Vec<Needed<'a>>,
-) -> Result<(), String> {
-    if done.contains(name) {
-        return Ok(());
-    }
-    if trail.iter().any(|t| t == name) {
-        return Err(format!("The fragments go round: {} -> {name}", trail.join(" -> ")));
-    }
-    let places = index.places(name);
-    let (doc, f) = match places.as_slice() {
-        [] => return Err(format!("No fragment {name} (of {})", trail.last().map(String::as_str).unwrap_or(operation))),
-        [one] => *one,
-        [a, b, ..] => {
-            let place = |(d, f): &(&Rc<Document>, &Fragment)| {
-                format!("{}:{}", d.path.display(), LineIndex::new(&d.text).position(f.offset()).line + 1)
-            };
-            return Err(format!("The fragment {name} is twice: {} and {}", place(a), place(b)));
+/// Why the fragments of an operation do not go, for the user
+fn refusal(problem: &Problem, operation: &str) -> String {
+    let place = |p: &Place| format!("{}:{}", p.path.display(), p.line);
+    match problem {
+        Problem::Missing { name, by } => {
+            format!("No fragment {name} (of {})", by.as_ref().map(|b| b.0.as_str()).unwrap_or(operation))
         }
-    };
-    trail.push(name.to_string());
-    for s in &f.spreads {
-        visit(s, operation, trail, index, done, order)?;
+        Problem::Twice { name, places, .. } => {
+            format!("The fragment {name} is twice: {} and {}", place(&places[0]), place(&places[1]))
+        }
+        Problem::Round { names, .. } => format!("The fragments go round: {}", names.join(" -> ")),
+        Problem::Broken { name, at, .. } => format!("The fragment {name} does not read: {}", place(at)),
     }
-    trail.pop();
-    done.insert(name.to_string());
-    order.push((doc, f));
-    Ok(())
 }
 
 fn operations(root: &SyntaxNode) -> Vec<SyntaxNode> {
@@ -159,7 +134,7 @@ fn skeleton(op: &SyntaxNode) -> Map<String, Value> {
 /// The JSON of the variables of the operation at an offset with those missing that it must have,
 /// each with an empty value of its type; what is there stays as it is written
 pub fn fill(schema: &Schema, text: &str, offset: usize, json: &str) -> Option<String> {
-    let root = cst::tree(text);
+    let root = cst::tree_at(text, offset);
     let op = find_operation(&root, offset, None).ok()?;
     let defs = op.children().find(|c| c.kind() == K::VARIABLE_DEFINITIONS)?;
     let range = defs.text_range();
@@ -219,38 +194,38 @@ pub fn operation(
     offset: usize,
     range: Option<(usize, usize)>,
 ) -> Result<Operation, String> {
-    let root = cst::tree(text);
+    let root = cst::tree_at(text, range.map(|(start, _)| start).unwrap_or(offset));
     let op = find_operation(&root, offset, range)?;
+    if !cst::complete(&op) {
+        let line = LineIndex::new(text).position(op.text_range().start().into()).line + 1;
+        return Err(format!("The operation does not read: line {line}"));
+    }
 
-    // those the operation needs, by their spreads and theirs, each once, in the order first named;
-    // one of them in two places is an error, two of another name are not its business
+    // those the operation needs, by their spreads and theirs, each once and before those that need
+    // it; what is wrong in the others is not its business
     let index = ws.index(path, text);
-    let mut order: Vec<Needed> = Vec::new();
-    let mut done: HashSet<String> = HashSet::new();
     let op_name = op.children().find(|c| c.kind() == K::NAME).map(|n| n.text().to_string());
     let shown = op_name.as_deref().unwrap_or("the operation");
-    for s in spreads(&op) {
-        // the operation is not of the trail: a fragment may have its name
-        visit(&s, shown, &mut vec![], &index, &mut done, &mut order)?;
-    }
+    let order = index.resolve(&spreads(&op)).map_err(|p| refusal(&p, shown))?;
 
     // the query: the operation, then the fragments, each a piece of its file
     let mut query = String::new();
     let mut pieces = Vec::new();
-    let mut put = |node: &SyntaxNode, p: &Path, t: &str, base: usize| {
-        let piece = node.text().to_string();
-        let start = LineIndex::new(t).position(base + usize::from(node.text_range().start()));
+    let mut query_line = 0;
+    let mut put = |piece: String, p: &Path, start: lsp_types::Position| {
         if !query.is_empty() {
             query.push('\n');
         }
-        let query_line = query.matches('\n').count() as u32;
         let lines = piece.matches('\n').count() as u32 + 1;
         query.push_str(&piece);
         pieces.push(Piece { uri: path_uri(p), line: start.line, character: start.character, query_line, lines });
+        query_line += lines;
     };
-    put(&op, path, text, 0);
+    put(op.text().to_string(), path, LineIndex::new(text).position(op.text_range().start().into()));
+    let mut indexes: HashMap<&Path, LineIndex> = HashMap::new();
     for (doc, f) in &order {
-        put(&f.node, &doc.path, &doc.text, f.base);
+        let index = indexes.entry(&doc.path).or_insert_with(|| LineIndex::new(&doc.text));
+        put(f.node.text().to_string(), &doc.path, index.position(f.offset()));
     }
     let operation_type = op
         .children()
@@ -413,7 +388,7 @@ pub fn variables(
     json_offset: usize,
     asked: bool,
 ) -> Vec<CompletionItem> {
-    let root = cst::tree(text);
+    let root = cst::tree_at(text, offset);
     let Ok(op) = find_operation(&root, offset, None) else { return vec![] };
     let mut vars: HashMap<String, ast::Type> = HashMap::new();
     let mut order = Vec::new();
@@ -628,7 +603,7 @@ pub fn variables_block(text: &str, offset: usize) -> Option<VariablesBlock> {
         json.push('\n');
     }
     // the operation it follows
-    let root = cst::tree(text);
+    let root = cst::tree_at(text, offset);
     let block_start = starts[first];
     let op = operations(&root).into_iter().filter(|o| usize::from(o.text_range().end()) <= block_start).last()?;
     Some(VariablesBlock { json, json_offset, operation: usize::from(op.text_range().start()) })

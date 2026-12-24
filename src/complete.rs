@@ -447,7 +447,7 @@ fn set_around(t: &SyntaxToken, offset: usize) -> Option<SyntaxNode> {
 
 /// What may be written at a byte offset of the file at `path`
 pub fn at(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Vec<CompletionItem> {
-    let root = cst::tree(text);
+    let root = cst::tree_at(text, offset);
     // in the block of variables of an operation, as bluerig keeps it: its JSON
     if let Some(block) = crate::operation::variables_block(text, offset) {
         return crate::operation::variables(ws, text, block.operation, &block.json, block.json_offset, false);

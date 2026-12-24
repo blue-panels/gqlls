@@ -54,7 +54,7 @@ fn type_hover(schema: &Schema, name: &str) -> Option<String> {
 
 /// The markdown of the hover of the name at a byte offset, and its range
 pub fn hover(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Option<(String, Range)> {
-    let root = cst::tree(text);
+    let root = cst::tree_at(text, offset);
     let token = name_at(&root, offset)?;
     let index = LineIndex::new(text);
     let range = Range::new(
@@ -136,7 +136,7 @@ fn fragment(ws: &Workspace, path: &Path, text: &str, name: &str) -> Option<(Loca
 
 /// Where the name at a byte offset is defined
 pub fn definition(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Option<Location> {
-    let root = cst::tree(text);
+    let root = cst::tree_at(text, offset);
     let token = name_at(&root, offset)?;
     let node = owner(&token)?;
     let name = token.text().to_string();
@@ -159,7 +159,7 @@ pub fn definition(ws: &Workspace, path: &Path, text: &str, offset: usize) -> Opt
 /// Where the fragment or the variable at a byte offset is used, its definition too with
 /// `declaration`: in the order of the files, the file of the cursor first
 pub fn references(ws: &Workspace, path: &Path, text: &str, offset: usize, declaration: bool) -> Vec<Location> {
-    let root = cst::tree(text);
+    let root = cst::tree_at(text, offset);
     let Some(token) = name_at(&root, offset) else { return vec![] };
     let Some(node) = owner(&token) else { return vec![] };
     let name = token.text().to_string();

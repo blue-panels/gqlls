@@ -126,7 +126,7 @@ fn lines_at(text: &str, offset: usize, lines: &[String]) -> Edit {
 
 /// The selection set at a byte offset, its type
 fn selection_at(schema: &Schema, text: &str, offset: usize) -> Option<(apollo_parser::SyntaxNode, String)> {
-    let root = cst::tree(text);
+    let root = cst::tree_at(text, offset);
     let place = cst::place(&root, text, offset);
     let before = place.before?;
     let set = cst::container(&before, offset)
@@ -167,8 +167,10 @@ fn fields_edit(schema: &Schema, text: &str, offset: usize, ty: &str, chosen: &[S
 
 /// The names of the definitions of a text, of a kind
 fn names(text: &str, kind: apollo_parser::SyntaxKind) -> HashSet<String> {
-    let root = cst::tree(text);
-    root.descendants()
+    let trees = cst::trees(text);
+    trees
+        .iter()
+        .flat_map(|t| t.descendants())
         .filter(|n| n.kind() == kind)
         .filter_map(|d| {
             if kind == K::FRAGMENT_DEFINITION {

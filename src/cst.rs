@@ -14,6 +14,34 @@ pub fn tree(text: &str) -> SyntaxNode {
     apollo_parser::Parser::new(text).parse().document().syntax().clone()
 }
 
+fn reads(text: &str) -> bool {
+    apollo_parser::Parser::new(text).parse().errors().len() == 0
+}
+
+/// The tree of the text for the definition at `offset`: another that does not read is left out,
+/// as it would take this one in.  Every place is that of the text
+pub fn tree_at(text: &str, offset: usize) -> SyntaxNode {
+    if reads(text) {
+        return tree(text);
+    }
+    let pieces = crate::chunks::of(text);
+    // the blanks after a definition are still of it: it is being written there
+    let here = pieces.iter().rposition(|r| r.start <= offset);
+    let broken: Vec<_> =
+        pieces.into_iter().enumerate().filter(|(i, r)| Some(*i) != here && !reads(&text[r.clone()])).map(|(_, r)| r).collect();
+    tree(&crate::chunks::without(text, &broken))
+}
+
+/// The trees of the definitions of a text, one of them all when it reads; their places are their own
+pub fn trees(text: &str) -> Vec<SyntaxNode> {
+    if reads(text) { vec![tree(text)] } else { crate::chunks::of(text).into_iter().map(|r| tree(&text[r])).collect() }
+}
+
+/// Whether the text of a node reads by itself
+pub fn complete(node: &SyntaxNode) -> bool {
+    reads(&node.text().to_string())
+}
+
 fn is_trivia(k: SyntaxKind) -> bool {
     matches!(k, K::WHITESPACE | K::COMMENT)
 }

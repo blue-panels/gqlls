@@ -201,3 +201,61 @@ fn a_fragment_of_the_name_of_the_operation() {
     assert_eq!(op.query, "query F { ...F }\nfragment F on Root { orders { id } }");
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// The text of an operation of q.graphql, or why not; the files beside it on the disk
+fn sent(name: &str, text: &str, at: &str, beside: &[(&str, &str)]) -> Result<String, String> {
+    let d = dir(name, beside);
+    let ws = workspace(Some(d.clone()));
+    let r = operation::operation(&ws, &d.join("q.graphql"), text, text.find(at).unwrap(), None);
+    let _ = std::fs::remove_dir_all(&d);
+    r.map(|o| o.query).map_err(|e| e.replace(&format!("{}/", d.display()), ""))
+}
+
+#[test]
+fn after_a_broken_definition() {
+    let text = "query Broken($x: ID!) {\n  node\n\nquery Good($id: ID!) {\n  order(id: $id) { ...F }\n}\nfragment F on Order { id }\n";
+    let good = "query Good($id: ID!) {\n  order(id: $id) { ...F }\n}\nfragment F on Order { id }";
+    assert_eq!(sent("broken-1", text, "order", &[]).unwrap(), good);
+    assert!(sent("broken-2", text, "node", &[]).unwrap_err().starts_with("The operation does not read"));
+    // the same by a selection, its place in the file and its variables
+    let d = dir("broken-3", &[]);
+    let ws = workspace(Some(d.clone()));
+    let from = text.find("query Good").unwrap();
+    let to = text.find("\nfragment").unwrap();
+    let op = operation::operation(&ws, &d.join("q.graphql"), text, 0, Some((from, to))).unwrap();
+    assert_eq!(op.query, good);
+    assert_eq!((op.pieces[0].line, op.pieces[1].line), (3, 6));
+    assert_eq!(serde_json::to_string(&op.variables).unwrap(), r#"{"id":null}"#);
+    let schema = ws.schema.as_ref().unwrap();
+    assert_eq!(operation::fill(schema, text, text.find("order").unwrap(), "").unwrap(), "{ \"id\": \"\" }");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[test]
+fn the_fragments_that_stop_an_operation() {
+    let q = "query A { ...F }\n";
+    for (n, text, want) in [
+        ("x1", "fragment F on Root { order(", "The fragment F does not read: f.gql:1"),
+        ("x2", "fragment F on Root { ...G }\nfragment G on Root { order(", "The fragment G does not read: f.gql:2"),
+        ("x3", "fragment F on Root { ...Missing }", "No fragment Missing (of F)"),
+        ("x4", "fragment F on Root { ...G }\nfragment G on Root { ...F }", "The fragments go round: F -> G -> F"),
+        ("x5", "fragment F on Root { a }\nfragment F on Root { b }", "The fragment F is twice: f.gql:1 and f.gql:2"),
+    ] {
+        assert_eq!(sent(n, q, "A", &[("f.gql", text)]).unwrap_err(), want);
+    }
+    // what is not of the operation does not stop it
+    let beside = [("f.gql", "fragment F on Root { orders { id } }\nfragment G on Root { order(\n")];
+    assert_eq!(sent("x6", q, "A", &beside).unwrap(), "query A { ...F }\nfragment F on Root { orders { id } }");
+}
+
+#[test]
+fn a_long_chain_of_fragments() {
+    let n = 20_000;
+    let mut text: String = (1..n).map(|i| format!("fragment F{i} on Root {{ ...F{} }}\n", i + 1)).collect();
+    text.push_str(&format!("fragment F{n} on Root {{ orders {{ id }} }}\n"));
+    let started = std::time::Instant::now();
+    let query = sent("chain", "query A { ...F1 }\n", "A", &[("f.gql", &text)]).unwrap();
+    assert_eq!(query.lines().count(), n + 1);
+    assert!(query.lines().nth(1).unwrap().starts_with(&format!("fragment F{n} ")));
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}

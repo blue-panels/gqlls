@@ -153,15 +153,20 @@ pub fn of_file(ws: &Workspace, path: &Path, text: &str) -> Vec<Diagnostic> {
     };
     out.extend(found.iter().filter(|d| !left_out(d)).cloned());
 
-    // the fragments of two meanings, where they are spread
+    // what is wrong in the fragments of the other files, where this one comes to them: the
+    // compiler tells what is of this one
     for (base, tree) in &this.trees {
         for n in tree.descendants().filter(|n| n.kind() == K::FRAGMENT_SPREAD) {
             let Some(n) = n.children().find(|c| c.kind() == K::FRAGMENT_NAME) else { continue };
-            let Some(message) = cst::name_of(&n).and_then(|name| project.conflict(&name, ws.root.as_deref())) else {
+            let Some(name) = cst::name_of(&n) else { continue };
+            let places = project.places(&name);
+            if places.iter().all(|(d, _)| d.path == path) {
                 continue;
-            };
+            }
+            let Some(problem) = project.problem(&name) else { continue };
             let at = |o: rowan::TextSize| index.position(base + usize::from(o));
-            out.push(problem(Range::new(at(n.text_range().start()), at(n.text_range().end())), message));
+            let range = Range::new(at(n.text_range().start()), at(n.text_range().end()));
+            out.push(self::problem(range, problem.message(ws.root.as_deref())));
         }
     }
     out
