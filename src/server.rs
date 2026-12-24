@@ -249,6 +249,7 @@ impl Server {
                 }
             }
             "textDocument/didSave" => {
+                self.ws.look_again();
                 // none known yet: it may be this one
                 let path = path_of(params);
                 if path.is_some() && (path == self.ws.schema_path || self.ws.schema_path.is_none()) {
@@ -256,6 +257,7 @@ impl Server {
                 }
             }
             "workspace/didChangeWatchedFiles" => {
+                self.ws.look_again();
                 let changed = params.get("changes").and_then(Value::as_array).is_some_and(|c| {
                     c.iter().filter_map(|c| c.get("uri").and_then(Value::as_str)).filter_map(uri_path).any(
                         |p| Some(&p) == self.ws.schema_path.as_ref(),
@@ -310,6 +312,8 @@ impl Server {
                 Ok(crate::symbols::of(&text.unwrap_or_default()))
             }),
             crate::operation::OPERATION => answer(req, |p: OperationParams| {
+                // what goes to a server is of the files as they are now
+                ws.look_again();
                 let (path, text, offset) = p.at.read(ws).ok_or("no such file")?;
                 let index = crate::text::LineIndex::new(&text);
                 let range = p.range.map(|r| (index.offset(r.start), index.offset(r.end)));
@@ -353,7 +357,7 @@ impl Server {
 
     fn run(&mut self) -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
         while let Ok(message) = self.connection.receiver.recv() {
-            self.ws.look_again();
+            self.ws.tick();
             match message {
                 Message::Request(req) => {
                     if self.connection.handle_shutdown(&req)? {

@@ -412,9 +412,20 @@ fn a_file_of_the_disk_that_changes() {
     // of another size; then away
     std::fs::write(dir.join("f.gql"), "fragment Other on Order { id }\n").unwrap();
     c.drain();
-    c.change(&uri, 2, "query A { orders { ...F  } }\n");
+    let changed = format!("file://{}/f.gql", dir.display());
+    c.notify("workspace/didChangeWatchedFiles", json!({"changes": [{"uri": changed, "type": 2}]}));
     assert!(messages(&c.diagnostics(&uri))[0].starts_with("cannot find fragment `F`"));
     std::fs::write(dir.join("f.gql"), "fragment F on Order { id }\n").unwrap();
+    c.drain();
+    // nothing told: an operation is of the files as they are, and a second later all is
+    let place = json!({"textDocument": {"uri": uri}, "position": {"line": 0, "character": 3}});
+    assert_eq!(c.request("gqlls/operation", place)["operationName"], "A");
+    std::fs::write(dir.join("f.gql"), "fragment Again on Order { id }\n").unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    c.change(&uri, 2, "query A { orders { ...F } } \n");
+    assert!(messages(&c.diagnostics(&uri))[0].starts_with("cannot find fragment `F`"));
+    std::fs::write(dir.join("f.gql"), "fragment F on Order { id }\n").unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
     c.drain();
     c.change(&uri, 3, "query A { orders { ...F } }\n");
     assert_eq!(c.diagnostics(&uri), Vec::<Value>::new());

@@ -7,7 +7,8 @@
 //! fragments it needs from the files beside it.
 //!
 //! What was read of a file is kept until it changes: an open one when the editor says so, one of
-//! the disk by its time and size, looked at once for a message of the client (`look_again`).
+//! the disk by its time and size.  The disk is looked at when the client tells of a change there or
+//! is about to send an operation (`look_again`), else a second after the last time (`tick`).
 
 use crate::project::{Document, Index};
 use apollo_compiler::Schema;
@@ -16,12 +17,15 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 /// The directories not looked into for files of GraphQL
 const SKIPPED: &[&str] = &["node_modules", "target", "build", "dist"];
 /// How deep the files of the project are looked for under its root
 const DEPTH: usize = 8;
+
+/// How long what was seen of the disk is good while nothing tells of a change there
+const FRESH: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub struct Workspace {
@@ -39,7 +43,9 @@ pub struct Workspace {
     open: HashMap<PathBuf, Rc<Document>>,
     /// Those of the disk, with the time and the size they had
     read: RefCell<HashMap<PathBuf, (Option<SystemTime>, u64, Rc<Document>)>>,
-    /// The documents of the project as they were looked at last
+    /// The files of the disk as they were looked at last, in the order of their paths, and when
+    disk: RefCell<Option<(Instant, Vec<Rc<Document>>)>>,
+    /// The documents of the project, those of the editor in the place of theirs
     index: RefCell<Option<Rc<Index>>>,
     /// The values the fields had in the responses the client has told of
     pub values: crate::values::Values,
@@ -82,12 +88,12 @@ impl Workspace {
     /// The file as the editor has it: opened, or changed
     pub fn put(&mut self, path: PathBuf, text: String) {
         self.open.insert(path.clone(), Rc::new(Document::read(&path, text)));
-        self.look_again();
+        *self.index.borrow_mut() = None;
     }
 
     pub fn close(&mut self, path: &Path) {
         self.open.remove(path);
-        self.look_again();
+        *self.index.borrow_mut() = None;
     }
 
     /// The files open in the editor
@@ -97,7 +103,32 @@ impl Workspace {
 
     /// The files of the disk may have changed: they are looked at when they are needed next
     pub fn look_again(&self) {
+        *self.disk.borrow_mut() = None;
         *self.index.borrow_mut() = None;
+    }
+
+    /// A message has come: what was seen of the disk may be too old
+    pub fn tick(&self) {
+        let old = self.disk.borrow().as_ref().is_some_and(|(at, _)| at.elapsed() > FRESH);
+        if old {
+            self.look_again();
+        }
+    }
+
+    /// The files of the project on the disk
+    fn on_disk(&self) -> Vec<Rc<Document>> {
+        if let Some((_, files)) = self.disk.borrow().as_ref() {
+            return files.clone();
+        }
+        let mut paths = Vec::new();
+        if let Some(root) = &self.root {
+            walk(root, 0, &mut paths);
+        }
+        paths.sort();
+        self.read.borrow_mut().retain(|p, _| paths.binary_search(p).is_ok());
+        let files: Vec<_> = paths.iter().filter_map(|p| self.from_disk(p)).collect();
+        *self.disk.borrow_mut() = Some((Instant::now(), files.clone()));
+        files
     }
 
     /// The text of a file: the editor's when it is open, else the disk's
@@ -124,15 +155,11 @@ impl Workspace {
         if let Some(index) = self.index.borrow().as_ref() {
             return index.clone();
         }
-        let mut files: Vec<PathBuf> = self.open.keys().cloned().collect();
-        if let Some(root) = &self.root {
-            walk(root, 0, &mut files);
-        }
-        files.sort();
-        files.dedup();
-        self.read.borrow_mut().retain(|p, _| files.binary_search(p).is_ok());
-        let documents = files.iter().filter_map(|p| self.open.get(p).cloned().or_else(|| self.from_disk(p)));
-        let index = Rc::new(Index::new(documents.collect()));
+        let mut documents: Vec<Rc<Document>> =
+            self.on_disk().into_iter().filter(|d| !self.open.contains_key(&d.path)).collect();
+        documents.extend(self.open.values().cloned());
+        documents.sort_by(|a, b| a.path.cmp(&b.path));
+        let index = Rc::new(Index::new(documents));
         *self.index.borrow_mut() = Some(index.clone());
         index
     }
