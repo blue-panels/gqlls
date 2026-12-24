@@ -22,6 +22,51 @@ editor that speaks LSP. Linux and macOS.
   of variables.
 - **Outline**: operations and fragments with their fields, types of a schema.
 
+## Why gqlls
+
+For files of queries it starts at once, takes little, needs no configuration,
+and offers more than the names of the fields.
+
+| | gqlls | [graphql-lsp][1] | [graphox][2] | [GraphQLSP][3] | [Relay][4] | [skaji][5] | [Apollo][6] |
+|--|--|--|--|--|--|--|--|
+| Made for | files of queries | any project | monorepos of TypeScript | TypeScript | projects on Relay | files of schemas | schemas, Federation |
+| Written in | Rust | TypeScript | Rust | TypeScript | Rust | Go | Rust |
+| Queries in `.graphql` | yes | yes | yes | in a TypeScript project | no | yes | no |
+| Queries in JavaScript and TypeScript | no | yes | yes | yes | yes | no | no |
+| To be set up | nothing | graphql-config | `graphox.yaml` | `tsconfig.json` | Relay config | nothing | - |
+| Where a fragment is used | yes | no | yes | yes | yes | no | no |
+| Rename | no | no | yes | fragments | yes | types of a schema | no |
+| Outline | yes | yes | yes | in VS Code | no | no | no |
+
+By the sources and the documentation of each, December 2026. gqlls and skaji
+need nothing when the schema is a file in the project.
+
+Beside graphql-lsp 5.0.0, the reference server, both run on the same files:
+
+| | gqlls | graphql-lsp |
+|--|--|--|
+| Installed | 3.5 MB, one program | 112 MB, and node 22.18 |
+| Memory | 5 MB | 177 MB |
+| From the start to the first answer | 3 ms | 1.3 s |
+| A completion | 2 ms | 4 to 22 ms |
+| All the plain fields of a type at once | yes | no |
+| A new variable, defined in the operation as it is put in | yes | no |
+| Regular expressions for the filters that take them | yes | no |
+| "Did you mean" in the problems | yes | yes |
+| Several projects, each with its schema | no | yes |
+| The schema by the address of the server | no | yes |
+| Windows | no | yes |
+
+One Linux machine, the schema of countries.trevorblades.com, two files of
+queries; the median of five starts. The other servers were not measured.
+
+[1]: https://github.com/graphql/graphiql/tree/main/packages/graphql-language-service-cli
+[2]: https://github.com/soundtrackyourbrand/graphox
+[3]: https://github.com/0no-co/GraphQLSP
+[4]: https://relay.dev/docs/guides/compiler/
+[5]: https://github.com/skaji/graphql-language-server
+[6]: https://crates.io/crates/apollo-language-server
+
 ## Install
 
 With Rust 1.88 or later:
