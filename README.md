@@ -22,6 +22,8 @@ editor that speaks LSP. Linux and macOS.
   of variables.
 - **Formatting**: a selection written on one line stays on it while it fits in
   80 columns; comments and what is between the definitions are not touched.
+- **Rename** of fragments, in all files of the project, of variables and of
+  operations.
 - **Values to variables**: the values written in an operation, or those selected,
   become its variables with the types of their arguments, the values their
   defaults.
@@ -40,7 +42,7 @@ and offers more than the names of the fields.
 | Queries in JavaScript and TypeScript | no | yes | yes | yes | yes | no | no |
 | To be set up | nothing | graphql-config | `graphox.yaml` | `tsconfig.json` | Relay config | nothing | - |
 | Where a fragment is used | yes | no | yes | yes | yes | no | no |
-| Rename | no | no | yes | fragments | yes | types of a schema | no |
+| Rename | fragments, variables, operations | no | yes | fragments | yes | types of a schema | no |
 | Outline | yes | yes | yes | in VS Code | no | no | no |
 | Formatting of queries | yes | no | no | no | no | no | no |
 
@@ -143,6 +145,7 @@ the comment at the top of the file named.
 | `gqlls/variables` | Completion in the JSON of the variables | `src/operation.rs` |
 | `gqlls/variablesFill` | The JSON with the required variables that are missing | `src/operation.rs` |
 | `gqlls/typeEdit` | Fields of a type, a fragment or a query of it, as edits of a file | `src/typeedit.rs` |
+| `gqlls/rename` | A new name, with the JSON of the variables | `src/rename.rs` |
 | `gqlls/extract` | The values of an operation made its variables, with their JSON | `src/extract.rs` |
 | `gqlls/format` | The edits that lay out a text the client has | `src/format.rs` |
 | `gqlls/typeAt` | The type of the selection at an offset | `src/typeedit.rs` |

@@ -117,6 +117,10 @@ impl Workspace {
         self.look_again();
     }
 
+    pub fn is_open(&self, path: &Path) -> bool {
+        self.open.contains_key(path)
+    }
+
     /// The files open in the editor
     pub fn opened(&self) -> impl Iterator<Item = &Rc<Document>> {
         self.open.values()

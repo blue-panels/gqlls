@@ -551,3 +551,32 @@ fn values_to_variables_as_an_action() {
     assert_eq!(r[0]["edit"]["changes"][&uri].as_array().unwrap().len(), 2, "{r}");
     assert_eq!(ask(json!({}), "quickfix"), json!([]));
 }
+
+#[test]
+fn rename_over_lsp() {
+    let f = "fragment F on Order { id }\n";
+    let dir = project("rename", &[("schema.graphql", SDL), ("f.gql", f)]);
+    let mut c = Client::start(&dir, json!({}));
+    let uri = |n: &str| format!("file://{}/{n}", dir.display());
+    c.open(&uri("q.gql"), "# \u{1F600}\nquery A { orders { ...F } }\n");
+    let at = |ch: u32| json!({"textDocument": {"uri": uri("q.gql")}, "position": {"line": 1, "character": ch}});
+    let r = c.request("textDocument/prepareRename", at(22));
+    assert_eq!(r["placeholder"], "F");
+    assert_eq!(r["range"]["start"], json!({"line": 1, "character": 22}));
+    assert!(c.request("textDocument/prepareRename", at(12))["error"]["message"].as_str().unwrap().starts_with("Put the cursor"));
+    let mut params = at(22);
+    params["newName"] = json!("Fields");
+    let r = c.request("textDocument/rename", params);
+    assert_eq!(r["changes"][uri("q.gql")][0]["newText"], "Fields");
+    assert_eq!(r["changes"][uri("f.gql")][0]["range"]["start"], json!({"line": 0, "character": 9}));
+
+    let ask = json!({"uri": uri("q.gql"), "text": "query A { orders { ...F } }", "offset": 6});
+    assert_eq!(c.request("gqlls/rename", ask.clone()), json!({"kind": "operation", "name": "A"}));
+    let mut ask = ask;
+    ask["offset"] = json!(22);
+    ask["newName"] = json!("Fields");
+    c.open(&uri("f.gql"), f);
+    let r = c.request("gqlls/rename", ask);
+    assert_eq!(r["files"][0]["edits"], json!([{"from": 22, "to": 23, "text": "Fields"}]));
+    assert_eq!((&r["files"][1]["open"], &r["files"][1]["path"]), (&json!(true), &json!(dir.join("f.gql"))));
+}

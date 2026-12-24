@@ -63,6 +63,7 @@ fn nothing_panics() {
                 let _ = operation::operation(&ws, path(), text, 0, Some((i, end)));
             }
             operation::variables(&ws, "query Q($code: String) { items(code: $code) { code } }", 0, text, i, true);
+            let _ = gqlls::rename::rename(&ws, path(), text, i, "zz", Some("{\"x\": 1}"));
             let index = LineIndex::new(text);
             let at = index.offset(index.position(i));
             complete::at(&ws, path(), text, at);

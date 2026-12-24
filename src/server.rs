@@ -53,6 +53,10 @@ fn capabilities() -> ServerCapabilities {
         definition_provider: Some(lsp_types::OneOf::Left(true)),
         references_provider: Some(lsp_types::OneOf::Left(true)),
         document_symbol_provider: Some(lsp_types::OneOf::Left(true)),
+        rename_provider: Some(lsp_types::OneOf::Right(lsp_types::RenameOptions {
+            prepare_provider: Some(true),
+            work_done_progress_options: lsp_types::WorkDoneProgressOptions::default(),
+        })),
         code_action_provider: Some(lsp_types::CodeActionProviderCapability::Options(lsp_types::CodeActionOptions {
             code_action_kinds: Some(vec![lsp_types::CodeActionKind::REFACTOR_EXTRACT]),
             ..lsp_types::CodeActionOptions::default()
@@ -166,6 +170,36 @@ fn actions(ws: &Workspace, p: &lsp_types::CodeActionParams) -> Vec<lsp_types::Co
         edit: Some(lsp_types::WorkspaceEdit { changes: Some(changes), ..lsp_types::WorkspaceEdit::default() }),
         ..lsp_types::CodeAction::default()
     })]
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenameParams {
+    uri: String,
+    text: String,
+    offset: usize,
+    new_name: Option<String>,
+    #[serde(default)]
+    variables: String,
+}
+
+fn workspace_edit(ws: &Workspace, files: Vec<crate::rename::File>) -> lsp_types::WorkspaceEdit {
+    #[allow(clippy::mutable_key_type)]
+    let mut changes = std::collections::HashMap::new();
+    for f in files {
+        let (Some(text), Ok(uri)) = (ws.text_of(&f.path), crate::workspace::path_uri(&f.path).parse()) else { continue };
+        let index = crate::text::LineIndex::new(&text);
+        let edits: Vec<lsp_types::TextEdit> = f
+            .edits
+            .into_iter()
+            .map(|e| lsp_types::TextEdit {
+                range: lsp_types::Range::new(index.position(e.from), index.position(e.to)),
+                new_text: e.text,
+            })
+            .collect();
+        changes.insert(uri, edits);
+    }
+    lsp_types::WorkspaceEdit { changes: Some(changes), ..lsp_types::WorkspaceEdit::default() }
 }
 
 #[derive(Deserialize)]
@@ -325,6 +359,9 @@ impl Server {
                 let path = path_of(params);
                 if path.is_some() && (path == self.ws.schema_path || self.ws.schema_path.is_none()) {
                     self.reload_schema();
+                } else {
+                    // the disk was looked at again: the others may see another fragment there
+                    self.publish_all();
                 }
             }
             "workspace/didChangeWatchedFiles" => {
@@ -387,6 +424,29 @@ impl Server {
             }),
             "textDocument/rangeFormatting" => answer(req, |p: lsp_types::DocumentRangeFormattingParams| {
                 Ok(formatting(ws, &p.text_document, Some(p.range), &p.options))
+            }),
+            "textDocument/prepareRename" => answer(req, |p: At| {
+                let (_, text, offset) = p.read(ws).ok_or("no such file")?;
+                let t = crate::rename::target(&text, offset)?;
+                let index = crate::text::LineIndex::new(&text);
+                let range = lsp_types::Range::new(index.position(t.range.start), index.position(t.range.end));
+                Ok(json!({ "range": range, "placeholder": t.name }))
+            }),
+            "textDocument/rename" => answer(req, |p: lsp_types::RenameParams| {
+                ws.look_again();
+                let (path, text, offset) = At { at: p.text_document_position }.read(ws).ok_or("no such file")?;
+                let done = crate::rename::rename(ws, &path, &text, offset, &p.new_name, None)?;
+                Ok(workspace_edit(ws, done.files))
+            }),
+            crate::rename::RENAME => answer(req, |p: RenameParams| {
+                ws.look_again();
+                let path = uri_path(&p.uri).ok_or("no such file")?;
+                let Some(new) = &p.new_name else {
+                    let t = crate::rename::target(&p.text, p.offset)?;
+                    return Ok(json!({ "kind": t.kind, "name": t.name }));
+                };
+                let done = crate::rename::rename(ws, &path, &p.text, p.offset, new, Some(&p.variables))?;
+                serde_json::to_value(done).map_err(|e| e.to_string())
             }),
             "textDocument/codeAction" => answer(req, |p: lsp_types::CodeActionParams| Ok(actions(ws, &p))),
             crate::extract::EXTRACT => answer(req, |p: ExtractParams| {

@@ -11,6 +11,7 @@ pub mod navigate;
 pub mod newvar;
 pub mod operation;
 pub mod project;
+pub mod rename;
 pub mod schema;
 pub mod server;
 pub mod suggest;
