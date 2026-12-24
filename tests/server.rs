@@ -265,3 +265,40 @@ fn variables_kept_by_the_client() {
     assert!(!r["edits"][0]["text"].as_str().unwrap().contains("@variables"), "{r}");
     assert_eq!(r["variables"], json!({"operation": "Country", "text": "{ \"code\": \"\" }"}));
 }
+
+const SDL: &str = "type Query { orders(first: Int): [Order!]! }\ntype Order { id: ID! customer: String }\n";
+
+#[test]
+fn the_sdl_of_the_root_with_no_option() {
+    let dir = project("sdl-root", &[("schema.graphql", SDL)]);
+    let mut c = Client::start(&dir, json!({}));
+    let uri = format!("file://{}/q.graphql", dir.display());
+    c.open(&uri, "{ orders { id custmer } }\n");
+    let m = messages(&c.diagnostics(&uri));
+    assert_eq!(m, ["type `Order` does not have a field `custmer`. Did you mean `customer`?"]);
+
+    // the schema in the editor is no queries; saved, it is read again
+    let schema = format!("file://{}/schema.graphql", dir.display());
+    c.open(&schema, SDL);
+    assert_eq!(c.diagnostics(&schema), Vec::<Value>::new());
+    std::fs::write(dir.join("schema.graphql"), SDL.replace("customer", "custmer")).unwrap();
+    c.drain();
+    c.notify("textDocument/didSave", json!({"textDocument": {"uri": schema}}));
+    assert_eq!(c.diagnostics(&uri), Vec::<Value>::new());
+}
+
+#[test]
+fn an_sdl_with_what_it_does_not_define() {
+    let text = format!("{SDL}extend type Order @key(fields: \"id\") {{ due: DateTime @auth }}\n");
+    let dir = project("sdl-loose", &[("api/shop.graphqls", &text)]);
+    let mut c = Client::start(&dir, json!({"schema": "api/shop.graphqls"}));
+    let uri = format!("file://{}/q.graphql", dir.display());
+    c.open(&uri, "{ orders { id due zzzzzz } }\n");
+    let m = messages(&c.diagnostics(&uri));
+    assert_eq!(m, ["type `Order` does not have a field `zzzzzz`"]);
+    // one that does not read keeps it
+    std::fs::write(dir.join("api/shop.graphqls"), "type Query {").unwrap();
+    c.drain();
+    c.notify("gqlls/reloadSchema", json!({"schema": "api/shop.graphqls"}));
+    assert_eq!(messages(&c.diagnostics(&uri)).len(), 1);
+}

@@ -9,7 +9,8 @@ editor that speaks LSP. Linux and macOS.
 
 ## What it does
 
-- **Problems**: the syntax, and with a schema the validation rules of GraphQL.
+- **Problems**: the syntax, and with a schema the validation rules of GraphQL,
+  with the names that may have been meant: "Did you mean `capital`?"
   Fragments of the other files of the project are taken into account.
 - **Completion**: fields, arguments, values of enums, input fields, fragments,
   directives, variables. A field with fields of its own brings its braces and
@@ -31,16 +32,20 @@ cargo install --git https://github.com/blue-panels/gqlls
 
 ## The schema
 
-The schema is the JSON of an introspection of the server, in a file. The client
-gives its path in `initializationOptions`:
+The schema is read from a file: SDL (`schema.graphql`), or the JSON of an
+introspection. gqlls takes `schema.graphql`, `schema.graphqls`, `schema.gql` or
+`schema.json` of the root of the project; the client names another in
+`initializationOptions`:
 
 | Option | What it is |
 |--|--|
-| `schema` | The absolute path of the JSON |
+| `schema` | The path of the schema, from the root of the project when it is not absolute |
 | `variablesBlock` | `false`: the client keeps the variables itself, and completion puts no block `# @variables` into the file |
 
-Without a schema only the syntax is checked. The server does not go to the
-network: the client makes the introspection.
+A schema that uses directives or types it does not define is taken all the same.
+The file is read again when it is saved. Without a schema only the syntax is
+checked. The server does not go to the network: an introspection is the
+client's to make.
 
 bluerig has this in its `lsp.json`, and writes the JSON by
 GraphQL > Update schema...:

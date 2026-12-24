@@ -2,7 +2,9 @@
 //!
 //! initializationOptions, all optional:
 //!
-//!   { "schema": "/abs/introspection.json" }   the JSON of the introspection of the server
+//!   { "schema": "path" }          the schema, SDL or the JSON of an introspection; from the root
+//!                                 when it is not absolute.  Without it, schema.graphql,
+//!                                 schema.graphqls, schema.gql or schema.json of the root
 //!   { "variablesBlock": false }   the variables are the client's, in a file of its own: no
 //!                                 block "# @variables" put into the file
 //!
@@ -11,7 +13,8 @@
 //!   gqlls/reloadSchema   { "schema"?: path }: the schema read again, from that file when one is
 //!                        given; the problems of the open files told again by it
 //!
-//! A file of the schema changed, as workspace/didChangeWatchedFiles tells, is read again too.
+//! A file of the schema changed, as workspace/didChangeWatchedFiles or a save in the editor tells,
+//! is read again too.
 //!
 //! Requests of gqlls: gqlls/operation, gqlls/variables and gqlls/variablesFill
 //! (operation.rs), gqlls/typeEdit
@@ -31,7 +34,14 @@ pub const RELOAD_SCHEMA: &str = "gqlls/reloadSchema";
 
 fn capabilities() -> ServerCapabilities {
     ServerCapabilities {
-        text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
+        text_document_sync: Some(TextDocumentSyncCapability::Options(
+            lsp_types::TextDocumentSyncOptions {
+                open_close: Some(true),
+                change: Some(TextDocumentSyncKind::FULL),
+                save: Some(lsp_types::TextDocumentSyncSaveOptions::Supported(true)),
+                ..lsp_types::TextDocumentSyncOptions::default()
+            },
+        )),
         completion_provider: Some(lsp_types::CompletionOptions {
             // a selection, arguments, a value, a variable, a directive, a spread, the next word
             // a quote: a key or a value in the JSON of the variables
@@ -115,7 +125,10 @@ impl Server {
         self.ws.load_schema();
         match (&self.ws.schema_error, &self.ws.schema) {
             (Some(e), _) => self.log(&format!("gqlls: {e}")),
-            (None, Some(s)) => self.log(&format!("gqlls: the schema has {} types", s.types.len())),
+            (None, Some(s)) => {
+                let note = self.ws.schema_note.as_ref().map(|n| format!(", but is not valid: {n}"));
+                self.log(&format!("gqlls: the schema has {} types{}", s.types.len(), note.unwrap_or_default()));
+            }
             _ => {}
         }
         self.publish_all();
@@ -162,6 +175,13 @@ impl Server {
                     self.publish_all();
                 }
             }
+            "textDocument/didSave" => {
+                // none known yet: it may be this one
+                let path = path_of(params);
+                if path.is_some() && (path == self.ws.schema_path || self.ws.schema_path.is_none()) {
+                    self.reload_schema();
+                }
+            }
             "workspace/didChangeWatchedFiles" => {
                 let changed = params.get("changes").and_then(Value::as_array).is_some_and(|c| {
                     c.iter().filter_map(|c| c.get("uri").and_then(Value::as_str)).filter_map(uri_path).any(
@@ -177,7 +197,7 @@ impl Server {
             crate::values::FORGET_VALUES => self.ws.values.forget(),
             RELOAD_SCHEMA => {
                 if let Some(path) = params.get("schema").and_then(schema_path) {
-                    self.ws.schema_path = Some(path);
+                    self.ws.set_schema_path(path);
                 }
                 self.reload_schema();
             }
@@ -340,7 +360,9 @@ pub fn serve() -> Result<(), Box<dyn std::error::Error + Sync + Send>> {
     let init = connection.initialize(caps)?;
     let mut ws = Workspace { root: root_of(&init), ..Workspace::default() };
     if let Some(opts) = init.get("initializationOptions") {
-        ws.schema_path = opts.get("schema").and_then(schema_path);
+        if let Some(path) = opts.get("schema").and_then(schema_path) {
+            ws.set_schema_path(path);
+        }
         // the client keeps the variables in a file of its own: no block of them in the file
         if opts.get("variablesBlock").and_then(Value::as_bool) == Some(false) {
             crate::newvar::VARIABLES_BLOCK.store(false, std::sync::atomic::Ordering::Relaxed);

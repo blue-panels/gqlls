@@ -6,7 +6,6 @@
 //! another file is known to the queries of every file, as a client that sends a query with the
 //! fragments it needs from the files beside it.
 
-use crate::introspection;
 use apollo_compiler::Schema;
 use apollo_compiler::ast;
 use apollo_compiler::validation::Valid;
@@ -21,11 +20,13 @@ const DEPTH: usize = 8;
 #[derive(Default)]
 pub struct Workspace {
     pub root: Option<PathBuf>,
-    /// The JSON of the introspection the schema is read from
+    /// The file the schema is read from: SDL, or the JSON of an introspection
     pub schema_path: Option<PathBuf>,
     pub schema: Option<Valid<Schema>>,
     /// Why there is no schema, when a file of one was given
     pub schema_error: Option<String>,
+    /// What is wrong in the schema, taken all the same
+    pub schema_note: Option<String>,
     /// The text of the files the editor has open, by path
     pub open: HashMap<PathBuf, String>,
     /// The values the fields had in the responses the client has told of
@@ -35,17 +36,31 @@ pub struct Workspace {
 impl Workspace {
     /// The schema read again from its file: kept, or the reason why not, the one before kept
     pub fn load_schema(&mut self) {
+        if self.schema_path.is_none() {
+            self.schema_path = self.root.as_ref().and_then(|root| {
+                crate::schema::NAMES.iter().map(|n| root.join(n)).find(|p| p.is_file())
+            });
+        }
         let Some(path) = self.schema_path.clone() else { return };
         match std::fs::read_to_string(&path) {
             Err(e) => self.schema_error = Some(format!("{}: {e}", path.display())),
-            Ok(text) => match introspection::read(&text, &path.to_string_lossy()) {
-                Ok(schema) => {
+            Ok(text) => match crate::schema::read(&text, &path.to_string_lossy()) {
+                Ok((schema, note)) => {
                     self.schema = Some(schema);
+                    self.schema_note = note;
                     self.schema_error = None;
                 }
                 Err(e) => self.schema_error = Some(format!("{}: {e}", path.display())),
             },
         }
+    }
+
+    /// The path of the schema as the client gives it, from the root when it is not absolute
+    pub fn set_schema_path(&mut self, path: PathBuf) {
+        self.schema_path = Some(match &self.root {
+            Some(root) => root.join(path),
+            None => path,
+        });
     }
 
     /// The text of a file: the editor's when it is open, else the disk's
