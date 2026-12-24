@@ -101,7 +101,7 @@ fn a_type_put_anywhere_leaves_the_text_right() {
                     };
                     assert!(ok, "{mode} of {ty} at {i} of {text:?}: {out:?}");
                     // and what was there is there
-                    let plain = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+                    let plain = |s: &str| s.chars().filter(|c| !c.is_whitespace() && *c != ',').collect::<String>();
                     let (mut rest, all) = (plain(text).chars().collect::<Vec<_>>().into_iter().peekable(), plain(&out));
                     all.chars().for_each(|c| {
                         rest.next_if_eq(&c);

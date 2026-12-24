@@ -38,9 +38,9 @@ fn fields_into_the_selection() {
     assert_eq!(apply(text, "Continent", "fields").err().unwrap(), "Continent is not selected there: the selection is of Country");
     // out of a selection
     assert!(apply("|query Q { x }", "Country", "fields").is_err());
-    // after a field on the line: on the next
+    // too many for the line they are put into: each on its own
     let out = apply("query Q {\n  country(code: \"CZ\") { capital| }\n}\n", "Country", "fields").unwrap();
-    assert!(out.contains("{ capital\n  awsRegion\n  code"), "{out}");
+    assert!(out.contains("{\n    capital\n    awsRegion\n    code\n") && out.ends_with("    phones\n  }\n}\n"), "{out}");
 }
 
 #[test]
@@ -127,4 +127,42 @@ fn a_query_of_a_field() {
     );
     let out = of_field(&s, "Mutation", "add", "Int", &[]).unwrap();
     assert!(out.starts_with("mutation Add($name: String!, $note: String) {\n  add(name: $name, note: $note)\n}\n"), "{out}");
+}
+
+/// What is put into a selection is laid out as the selection is
+#[test]
+fn as_the_selection_is_written() {
+    let fields = |text: &str, names: &[&str]| {
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let offset = text.find('|').unwrap();
+        let mut out = text.replacen('|', "", 1);
+        for e in type_edit(&schema(), &out.clone(), offset, "Country", "fields", &names, None).unwrap().edits {
+            out.replace_range(e.from..e.to, &e.text);
+        }
+        out
+    };
+    let q = |set: &str| format!("query Q {{\n  country(code: 1) {set}\n}}\n");
+    // one line, wherever the cursor is in it
+    for set in ["{|}", "{ | }", "{|  }", "{  |}"] {
+        assert_eq!(fields(&q(set), &["code", "name"]), q("{ code name }"), "{set}");
+    }
+    assert_eq!(fields(&q("{ code | }"), &["name", "capital"]), q("{ code name capital }"));
+    assert_eq!(fields(&q("{ |code }"), &["name"]), q("{ name code }"));
+    assert_eq!(fields(&q("{ code }").replace("{ code }", "{ co|de, phone }"), &["continent"]), q("{ code continent { code name } phone }"));
+    // too long for it: a line for each
+    let long = "{ a: code b: code c: code d: code e: code f: code g: code | h: code }";
+    assert_eq!(
+        fields(&q(long), &["name", "continent"]),
+        q("{\n    a: code\n    b: code\n    c: code\n    d: code\n    e: code\n    f: code\n    g: code\n    name\n    continent {\n      code\n      name\n    }\n    h: code\n  }")
+    );
+    // lines: the brace on its own
+    for set in ["{\n|\n  }", "{\n    |\n  }", "{\n    | }", "{|\n  }"] {
+        assert_eq!(fields(&q(set), &["code", "name"]), q("{\n    code\n    name\n  }"), "{set}");
+    }
+    assert_eq!(fields(&q("{\n    code|\n    phone\n  }"), &["name"]), q("{\n    code\n    name\n    phone\n  }"));
+    assert_eq!(fields(&q("{ | code\n  }"), &["name"]), q("{\n    name\n    code\n  }"));
+
+    // the spread of a fragment
+    let out = apply(&q("{ | }"), "Country", "fragment").unwrap();
+    assert!(out.starts_with(&q("{ ...CountryFields }")), "{out}");
 }

@@ -20,7 +20,7 @@ use std::ops::Range;
 
 pub const FORMAT: &str = "gqlls/format";
 /// The columns of a line
-const WIDTH: usize = 80;
+pub(crate) const WIDTH: usize = 80;
 
 // ------------------------------------------------------------------------------------------------
 // The layout: a text with the places its lines may be broken at

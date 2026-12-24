@@ -129,16 +129,72 @@ fn between(set: &apollo_parser::SyntaxNode, offset: usize) -> usize {
     field.map(of).unwrap_or(after)
 }
 
-/// Lines put into a selection at the cursor: on its line when only blanks are before it, else on
-/// the next; what is right after it goes to a line of its own
+/// Lines put into a selection at the cursor, as the selection is written: one on a line stays on it
+/// while it fits, else each field is on a line, and the brace on its own
 fn lines_at(text: &str, set: &apollo_parser::SyntaxNode, offset: usize, lines: &[String]) -> Edit {
     let offset = between(set, offset);
-    let (indent, blank) = line_at(text, offset);
+    let open = usize::from(set.text_range().start());
+    let written = set.text().to_string();
+    let written = written.trim_end();
+    let line_of = |at: usize| {
+        let bol = text[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
+        (bol, text[at..].find('\n').map(|i| at + i).unwrap_or(text.len()))
+    };
+    let (bol, eol) = line_of(open);
+    let brace = line_at(text, open).0;
+    let child = format!("{brace}{}", step(&brace));
+
+    if written.ends_with('}') && !written.contains('\n') {
+        let close = open + written.len() - 1;
+        let mut fields: Vec<&str> = vec![];
+        let children: Vec<(usize, String)> = set
+            .children()
+            .map(|c| (usize::from(c.text_range().start()), c.text().to_string().trim_end_matches([' ', '\t', ',']).to_string()))
+            .collect();
+        let inline: Vec<&str> = lines.iter().map(|l| l.trim()).collect();
+        fields.extend(children.iter().filter(|(at, _)| *at < offset).map(|(_, t)| t.as_str()));
+        fields.extend(&inline);
+        fields.extend(children.iter().filter(|(at, _)| *at >= offset).map(|(_, t)| t.as_str()));
+        let one = format!("{{ {} }}", fields.join(" "));
+        let rest = text[close + 1..eol].trim_end();
+        if (text[bol..open].chars().count() + one.chars().count() + rest.chars().count()) <= crate::format::WIDTH {
+            return Edit { from: open, to: close + 1, text: one };
+        }
+        // a line for each: those there, and the new ones with the lines they have
+        let mut out = String::from("{");
+        for (_, t) in children.iter().filter(|(at, _)| *at < offset) {
+            out.push_str(&format!("\n{child}{t}"));
+        }
+        for l in lines {
+            out.push_str(&format!("\n{child}{l}"));
+        }
+        for (_, t) in children.iter().filter(|(at, _)| *at >= offset) {
+            out.push_str(&format!("\n{child}{t}"));
+        }
+        return Edit { from: open, to: close + 1, text: format!("{out}\n{brace}}}") };
+    }
+
+    let (bol, eol) = line_of(offset);
+    let before = &text[bol..offset];
+    let rest = &text[offset..eol];
+    let after = rest.trim();
+    let to = if after.is_empty() { offset } else { offset + (rest.len() - rest.trim_start().len()) };
+    let (from, indent, first) = if before.trim().is_empty() {
+        // a line of its own, at the place it is begun
+        (bol, if before.is_empty() { child.clone() } else { before.to_string() }, "")
+    } else {
+        // under the line; the first of the selection a step in
+        let of_brace = bol <= open && text[open + 1..offset].trim().is_empty();
+        let indent = if of_brace { child.clone() } else { line_at(text, offset).0 };
+        (bol + before.trim_end().len(), indent, "\n")
+    };
     let body = lines.join(&format!("\n{indent}"));
-    let after = text[offset..].chars().next().is_some_and(|c| !c.is_whitespace() && c != '}' && c != ',');
-    let after = if after { format!("\n{indent}") } else { String::new() };
-    let text = if blank { format!("{body}{after}") } else { format!("\n{indent}{body}{after}") };
-    Edit { from: offset, to: offset, text }
+    let last = match after.chars().next() {
+        None => String::new(),
+        Some('}') => format!("\n{brace}"),
+        Some(_) => format!("\n{indent}"),
+    };
+    Edit { from, to, text: format!("{first}{indent}{body}{last}") }
 }
 
 /// The selection set at a byte offset, its type
