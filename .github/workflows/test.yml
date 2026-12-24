@@ -11,9 +11,14 @@ permissions:
 jobs:
   test:
     strategy:
+      # one that fails, or finds no machine, does not stop the others
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        rust: ["1.88", stable]
+        include:
+          - { os: ubuntu-latest, rust: "1.88" }
+          - { os: ubuntu-latest, rust: stable }
+          # the machines are few: one is enough
+          - { os: macos-latest, rust: stable }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
